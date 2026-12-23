@@ -28,6 +28,14 @@ gestures and dialogs stay native. Rust is chosen for speed and for memory safety
 untrusted files. The C libraries it wraps still parse those files, so fuzzing and
 keeping them updated are part of the plan.
 
+## Changes made while building
+
+- **Video** uses each system's own player (GStreamer, AVFoundation, Windows Media) instead of
+  libmpv. It was the shortest route to working video. The gap is MKV and WebM on macOS;
+  libmpv remains the way to close it.
+- **HEIC, AVIF, JPEG XL** go to the system's decoders instead of bundled libraries.
+- **RAW** shows the camera's embedded preview. Full RAW development (LibRaw) is still to do.
+
 ## Format support
 
 | Group | Formats | Planned decoder |
@@ -58,12 +66,26 @@ mid-range laptop with an SSD.
 How: show an embedded or downscaled preview first, decode full size in the background,
 prefetch neighbours, keep a bounded GPU and memory cache, and cache thumbnails on disk.
 
+## Measured so far
+
+First builds, on test machines that are not the reference laptop:
+
+| Measure | Result |
+|---|---|
+| Decode a 24 MP JPEG (Linux, 8 threads) | 190 ms (target: under 100 ms) |
+| Start to first picture, Linux (virtual display, small file) | about 360 ms |
+| Start to first picture, Windows (i7-6700, over Remote Desktop) | about 600 ms warm, 1600 ms first run |
+| Start to first picture, macOS (VM without graphics acceleration) | 1800 to 2000 ms |
+
+The speed targets are not met yet.
+
 ## Milestones
 
-Each milestone ends when its exit test passes.
+Each milestone ends when its exit test passes. Work has run ahead on the three front ends,
+so no milestone is complete yet.
 
 ### M0: Prove the risky parts
-- [ ] Repository layout, CI on Linux, macOS and Windows
+- [x] Repository layout, CI on Linux, macOS and Windows
 - [ ] libmpv embedded in a bare window on all three platforms
 - [ ] Decode-and-display timing on all three toolkits
 - [ ] Choose a licence
@@ -71,10 +93,10 @@ Each milestone ends when its exit test passes.
 **Exit:** video plays on all three, and the speed targets look reachable or are revised.
 
 ### M1: Core and first Linux viewer
-- [ ] Format detection by content, JPEG/PNG/GIF/WebP decoding
-- [ ] EXIF orientation and ICC colour profiles
-- [ ] Prefetch and cache
-- [ ] GTK4 window: open, arrow through folder, zoom, pan, full screen
+- [x] Format detection by content, JPEG/PNG/GIF/WebP decoding
+- [x] EXIF orientation and ICC colour profiles
+- [x] Prefetch and cache
+- [x] GTK4 window: open, arrow through folder, zoom, pan, full screen
 - [ ] Benchmark suite that fails CI on a slowdown
 
 **Exit:** usable as the daily default viewer on Linux for common formats.
@@ -82,7 +104,7 @@ Each milestone ends when its exit test passes.
 ### M2: All the image formats
 - [ ] AVIF, JPEG XL, HEIC, TIFF, SVG, PSD, EXR, HDR
 - [ ] RAW with preview first, full decode on demand
-- [ ] Animation
+- [x] Animation
 - [ ] Sample-file test collection and decoder fuzzing
 
 **Exit:** every image row in the format table passes.
@@ -103,14 +125,14 @@ Each milestone ends when its exit test passes.
 **Exit:** Linux feature set for 1.0 is complete.
 
 ### M5: macOS
-- [ ] AppKit/SwiftUI front end with Metal rendering
+- [x] AppKit front end (Core Animation rendering)
 - [ ] Trackpad gestures, Quick Look style behaviour, file associations
 - [ ] Signed and notarised build (needs a paid Apple Developer account)
 
 **Exit:** matches the Linux feature set.
 
 ### M6: Windows
-- [ ] WinUI 3 front end with Direct3D rendering
+- [x] WinUI 3 front end
 - [ ] File associations, shell integration
 - [ ] Signed installer (needs a code-signing certificate)
 

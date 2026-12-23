@@ -2,15 +2,71 @@
 
 A very fast photo and video viewer with a native interface on Linux, macOS and Windows.
 
-**Status:** planning. No application code yet.
+**Status:** early. All three apps open, browse and play files, but there are no packaged
+releases yet. See the [roadmap](ROADMAP.md).
 
-## Goals
+| | Interface | Video |
+|---|---|---|
+| Linux | GTK4 and libadwaita | GStreamer |
+| macOS | Swift and AppKit | AVFoundation |
+| Windows | C# and WinUI 3 | Windows Media |
 
-1. **Fast.** The picture is on screen before you notice the window opening.
-2. **Opens what you have.** Common, modern and camera RAW image formats, plus video.
-3. **Native.** Each platform gets its own UI built with its own toolkit.
+Folder browsing, decoding, colour profiles, rotation, caching and read-ahead live in a
+shared Rust core (`core/`).
 
-## Documents
+## What opens
 
-- [Roadmap](ROADMAP.md)
-- [Name ideas](docs/NAMES.md)
+| Files | Linux | macOS | Windows |
+|---|---|---|---|
+| JPEG, PNG, GIF, WebP, BMP, TIFF, SVG and others the core reads | yes | yes | yes |
+| AVIF | yes | yes | yes |
+| HEIC, JPEG XL | yes | yes | needs codecs from the Microsoft Store |
+| Camera RAW (embedded preview) | yes | yes | yes |
+| MP4 | yes | yes | yes |
+| MKV, WebM | yes | **no** | yes |
+
+"Yes" for Linux depends on the system's image loaders and GStreamer plugins. RAW support
+has only been tested with a synthetic file, not with files from real cameras.
+
+## Build
+
+All three need [Rust](https://rustup.rs).
+
+**Linux** (GTK 4.14+, libadwaita 1.5+):
+
+```sh
+sudo apt install libgtk-4-dev libadwaita-1-dev libgtk-4-media-gstreamer gstreamer1.0-libav
+./linux/install.sh
+```
+
+**macOS** 13+, with the Swift command line tools:
+
+```sh
+./macos/build.sh
+open macos/build/Periscope.app
+```
+
+**Windows** 10 1809+, with the MSVC build tools and the .NET 8 SDK:
+
+```powershell
+.\windows\build.ps1
+.\windows\build\Periscope.exe
+```
+
+## Keys
+
+| Key | Action |
+|---|---|
+| ← → | Previous, next |
+| Home, End | First, last |
+| + −, mouse wheel | Zoom |
+| 0, 1 | Fit window, actual size |
+| R, Shift+R | Rotate |
+| F | Full screen |
+| Space | Play or pause; next picture |
+| Delete (⌘⌫ on macOS) | Move to trash |
+| Ctrl+O (⌘O) | Open |
+
+## Licence
+
+Not chosen yet. Until there is a licence file, the code is visible but all rights are reserved.
