@@ -1,0 +1,174 @@
+//! C interface used by the macOS and Windows front ends.
+//! `core/include/periscope.h` documents it.
+
+use std::ffi::{c_char, CStr, CString};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::Arc;
+
+use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, PixelOrder};
+
+pub struct PsFolder {
+    paths: Vec<CString>,
+    index: usize,
+}
+
+pub struct PsImage(Arc<Image>);
+
+/// # Safety
+/// `path` must be null or a NUL-terminated string.
+unsafe fn to_path<'a>(path: *const c_char) -> Option<&'a Path> {
+    if path.is_null() {
+        return None;
+    }
+    CStr::from_ptr(path).to_str().ok().map(Path::new)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_folder_open(path: *const c_char) -> *mut PsFolder {
+    let Some(folder) = to_path(path).and_then(|p| Folder::open(p).ok()) else {
+        return ptr::null_mut();
+    };
+    let mut paths = Vec::with_capacity(folder.files.len());
+    let mut index = 0;
+    for (i, file) in folder.files.iter().enumerate() {
+        // Names that are not valid Unicode cannot cross this interface.
+        if let Some(Ok(c)) = file.to_str().map(CString::new) {
+            if i == folder.index {
+                index = paths.len();
+            }
+            paths.push(c);
+        }
+    }
+    Box::into_raw(Box::new(PsFolder { paths, index }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_folder_count(folder: *const PsFolder) -> usize {
+    folder.as_ref().map_or(0, |f| f.paths.len())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_folder_index(folder: *const PsFolder) -> usize {
+    folder.as_ref().map_or(0, |f| f.index)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_folder_path(folder: *const PsFolder, i: usize) -> *const c_char {
+    folder
+        .as_ref()
+        .and_then(|f| f.paths.get(i))
+        .map_or(ptr::null(), |p| p.as_ptr())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_folder_free(folder: *mut PsFolder) {
+    if !folder.is_null() {
+        drop(Box::from_raw(folder));
+    }
+}
+
+/// 0 = not media, 1 = image, 2 = video.
+#[no_mangle]
+pub unsafe extern "C" fn ps_kind(path: *const c_char) -> i32 {
+    match to_path(path).and_then(kind_of) {
+        Some(MediaKind::Image) => 1,
+        Some(MediaKind::Video) => 2,
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ps_loader_new(bgra: i32) -> *mut Loader {
+    let order = if bgra != 0 {
+        PixelOrder::Bgra
+    } else {
+        PixelOrder::Rgba
+    };
+    Box::into_raw(Box::new(Loader::new(order)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_free(loader: *mut Loader) {
+    if !loader.is_null() {
+        drop(Box::from_raw(loader));
+    }
+}
+
+/// Status: 0 = ok, 1 = unsupported (try the platform's decoder), 2 = failed.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_load(
+    loader: *const Loader,
+    path: *const c_char,
+    status: *mut i32,
+) -> *mut PsImage {
+    let (code, image) = match (loader.as_ref(), to_path(path)) {
+        (Some(loader), Some(path)) => match loader.load(path) {
+            Ok(image) => (0, Box::into_raw(Box::new(PsImage(image)))),
+            Err(Error::Unsupported) => (1, ptr::null_mut()),
+            Err(Error::Failed(_)) => (2, ptr::null_mut()),
+        },
+        _ => (2, ptr::null_mut()),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    image
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_prefetch(
+    loader: *const Loader,
+    paths: *const *const c_char,
+    count: usize,
+) {
+    let Some(loader) = loader.as_ref() else {
+        return;
+    };
+    if paths.is_null() {
+        return;
+    }
+    let paths: Vec<PathBuf> = std::slice::from_raw_parts(paths, count)
+        .iter()
+        .filter_map(|&p| to_path(p).map(Path::to_path_buf))
+        .collect();
+    loader.prefetch(paths);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_width(image: *const PsImage) -> u32 {
+    image.as_ref().map_or(0, |i| i.0.width)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_height(image: *const PsImage) -> u32 {
+    image.as_ref().map_or(0, |i| i.0.height)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_frame_count(image: *const PsImage) -> usize {
+    image.as_ref().map_or(0, |i| i.0.frames.len())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_pixels(image: *const PsImage, frame: usize) -> *const u8 {
+    image
+        .as_ref()
+        .and_then(|i| i.0.frames.get(frame))
+        .map_or(ptr::null(), |f| f.pixels.as_ptr())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_delay_ms(image: *const PsImage, frame: usize) -> u32 {
+    image
+        .as_ref()
+        .and_then(|i| i.0.frames.get(frame))
+        .map_or(0, |f| f.delay_ms)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_free(image: *mut PsImage) {
+    if !image.is_null() {
+        drop(Box::from_raw(image));
+    }
+}

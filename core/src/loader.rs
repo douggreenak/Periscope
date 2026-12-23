@@ -1,0 +1,170 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::SystemTime;
+
+use crate::decode::{decode, Error, Image};
+
+/// Byte order of the pixels handed out: GTK and macOS take RGBA, Windows BGRA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelOrder {
+    Rgba,
+    Bgra,
+}
+
+const CACHE_BYTES: usize = 768 * 1024 * 1024;
+const WORKERS: usize = 2;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    length: u64,
+}
+
+impl Key {
+    fn new(path: &Path) -> Key {
+        let meta = std::fs::metadata(path).ok();
+        Key {
+            path: path.to_path_buf(),
+            modified: meta.as_ref().and_then(|m| m.modified().ok()),
+            length: meta.map_or(0, |m| m.len()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// Finished pictures, least recently used first.
+    cache: Vec<(Key, Arc<Image>)>,
+    /// Keys being decoded right now.
+    busy: HashMap<Key, ()>,
+    queue: VecDeque<PathBuf>,
+    closed: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    order: PixelOrder,
+}
+
+/// Decodes pictures, remembers recent ones and reads neighbours ahead of time.
+pub struct Loader {
+    shared: Arc<Shared>,
+}
+
+impl Loader {
+    pub fn new(order: PixelOrder) -> Loader {
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            order,
+        });
+        for _ in 0..WORKERS {
+            let shared = shared.clone();
+            std::thread::spawn(move || worker(&shared));
+        }
+        Loader { shared }
+    }
+
+    /// Returns the picture, decoding it now unless it is cached or on its way.
+    /// Blocks, so call it from a background thread.
+    pub fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
+        self.shared.load(path)
+    }
+
+    /// Replaces the read-ahead list; the first path is the most urgent.
+    pub fn prefetch(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.queue = paths.into_iter().collect();
+        self.shared.changed.notify_all();
+    }
+
+    pub fn is_cached(&self, path: &Path) -> bool {
+        let key = Key::new(path);
+        let state = self.shared.state.lock().unwrap();
+        state.cache.iter().any(|(k, _)| *k == key)
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.shared.state.lock().unwrap().closed = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+/// Clears the busy mark even if a decoder panics, so no caller waits forever.
+struct Busy<'a>(&'a Shared, Key);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().busy.remove(&self.1);
+        self.0.changed.notify_all();
+    }
+}
+
+impl Shared {
+    fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
+        let key = Key::new(path);
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if let Some(at) = state.cache.iter().position(|(k, _)| *k == key) {
+                let entry = state.cache.remove(at);
+                let image = entry.1.clone();
+                state.cache.push(entry);
+                return Ok(image);
+            }
+            if !state.busy.contains_key(&key) {
+                break;
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+        state.busy.insert(key.clone(), ());
+        drop(state);
+        let busy = Busy(self, key.clone());
+
+        // A decoder bug must show as a broken file, not take the app down.
+        let mut image = std::panic::catch_unwind(|| decode(path))
+            .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())))?;
+        if self.order == PixelOrder::Bgra {
+            for frame in &mut image.frames {
+                for p in frame.pixels.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                }
+            }
+        }
+        let image = Arc::new(image);
+
+        let mut state = self.state.lock().unwrap();
+        state.cache.retain(|(k, _)| k.path != key.path);
+        state.cache.push((key, image.clone()));
+        let mut total: usize = state.cache.iter().map(|(_, i)| i.bytes()).sum();
+        while total > CACHE_BYTES && state.cache.len() > 1 {
+            total -= state.cache.remove(0).1.bytes();
+        }
+        drop(state);
+        drop(busy);
+        Ok(image)
+    }
+}
+
+fn worker(shared: &Shared) {
+    loop {
+        let path = {
+            let mut state = shared.state.lock().unwrap();
+            loop {
+                if state.closed {
+                    return;
+                }
+                if let Some(path) = state.queue.pop_front() {
+                    break path;
+                }
+                state = shared.changed.wait(state).unwrap();
+            }
+        };
+        // Errors are reported when the picture is actually asked for.
+        let _ = shared.load(&path);
+    }
+}

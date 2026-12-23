@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["core", "linux"]
+default-members = ["core"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
