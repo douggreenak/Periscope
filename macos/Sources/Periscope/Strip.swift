@@ -21,9 +21,9 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         super.init(frame: .zero)
         let layout = NSCollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
-        layout.itemSize = NSSize(width: 96, height: 72)
+        layout.itemSize = NSSize(width: 96, height: 66)
         layout.minimumLineSpacing = 6
-        layout.sectionInset = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        layout.sectionInset = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         grid.collectionViewLayout = layout
         grid.dataSource = self
         grid.delegate = self
