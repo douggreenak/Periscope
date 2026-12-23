@@ -18,6 +18,8 @@ mod imp {
         pub pan: Cell<(f64, f64)>,
         pub quarter_turns: Cell<u8>,
         pub pointer: Cell<(f64, f64)>,
+        /// A stand-in for a larger picture, so it may be drawn bigger than it is.
+        pub preview: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -93,11 +95,18 @@ impl Canvas {
     /// Shows a new picture, fitted and unrotated.
     pub fn show_picture(&self, texture: Option<gdk::Texture>) {
         let imp = self.imp();
+        imp.preview.set(false);
         imp.texture.replace(texture);
         imp.zoom.set(None);
         imp.pan.set((0.0, 0.0));
         imp.quarter_turns.set(0);
         self.queue_draw();
+    }
+
+    /// Shows a smaller version of the coming picture, filling the window.
+    pub fn show_preview(&self, texture: gdk::Texture) {
+        self.show_picture(Some(texture));
+        self.imp().preview.set(true);
     }
 
     /// Replaces the pixels, keeping the view: used for animation frames.
@@ -124,7 +133,12 @@ impl Canvas {
         };
         let fit = (self.width() as f64 / w).min(self.height() as f64 / h);
         // Small pictures stay at their real size.
-        fit.min(1.0 / self.scale_factor() as f64).max(0.0001)
+        let largest = if self.imp().preview.get() {
+            f64::MAX
+        } else {
+            1.0 / self.scale_factor() as f64
+        };
+        fit.min(largest).max(0.0001)
     }
 
     /// Widget units per picture pixel.

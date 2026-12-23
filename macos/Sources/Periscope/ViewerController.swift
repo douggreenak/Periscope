@@ -5,6 +5,11 @@ import UniformTypeIdentifiers
 final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation {
     private let loader: Loader
     private let pictureView = PictureView()
+    private let strip: Strip
+    private let details = DetailsView()
+    private let content = ContentView()
+    /// Which change of picture the full-quality version has arrived for.
+    private var sharp = 0
     private let playerView = AVPlayerView()
     private let message = NSTextField(wrappingLabelWithString: "")
     private var files: [URL] = []
@@ -16,6 +21,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     init(loader: Loader) {
         self.loader = loader
+        strip = Strip(loader: loader)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -26,17 +32,19 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         window.setFrameAutosaveName("Viewer")
         super.init(window: window)
 
-        let content = DropView()
         content.onDrop = { [weak self] in self?.open($0) }
         message.alignment = .center
         message.textColor = .secondaryLabelColor
         message.font = .systemFont(ofSize: 15)
         playerView.controlsStyle = .floating
-        for view in [pictureView, playerView] as [NSView] {
-            view.frame = content.bounds
-            view.autoresizingMask = [.width, .height]
+        content.fill = [pictureView, playerView]
+        content.strip = strip
+        content.details = details
+        for view in [pictureView, playerView, strip, details] as [NSView] {
             content.addSubview(view)
         }
+        details.isHidden = true
+        strip.onChoose = { [weak self] in self?.go(to: $0) }
         message.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(message)
         NSLayoutConstraint.activate([
@@ -65,6 +73,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
         files = folder.files
         index = folder.index
+        strip.setFiles(files)
         show()
     }
 
@@ -91,6 +100,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         playerView.player = nil
 
         guard let url = current else {
+            details.show([])
             pictureView.show(nil)
             showMessage("No pictures left in this folder.")
             return
@@ -98,6 +108,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         window?.title = url.lastPathComponent
         window?.subtitle = "\(index + 1) of \(files.count)"
         prefetch()
+        strip.select(index)
+        showDetails()
 
         if Kind.of(url) == .video {
             pictureView.show(nil)
@@ -116,12 +128,25 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             return
         }
 
+        if !loader.isCached(url) {
+            queue.async { [loader] in
+                guard let preview = loader.preview(url) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.generation == generation, self.sharp != generation
+                    else { return }
+                    self.showOnly(self.pictureView)
+                    self.pictureView.show(preview, preview: true)
+                }
+            }
+        }
+
         queue.async { [loader] in
             let result = loader.load(url)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation else { return }
                 switch result {
                 case .success(let picture):
+                    self.sharp = generation
                     self.showOnly(self.pictureView)
                     self.pictureView.show(picture.frames[0].image)
                     if ProcessInfo.processInfo.environment["PERISCOPE_TIMING"] != nil {
@@ -201,8 +226,31 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             return
         }
         files.remove(at: index)
+        strip.setFiles(files)
         index = min(index, max(files.count - 1, 0))
         show()
+    }
+
+    @objc func toggleStrip(_ sender: Any?) {
+        strip.isHidden.toggle()
+        content.needsLayout = true
+    }
+
+    @objc func toggleDetails(_ sender: Any?) {
+        details.isHidden.toggle()
+        content.needsLayout = true
+        showDetails()
+    }
+
+    private func showDetails() {
+        guard !details.isHidden, let url = current else { return }
+        let generation = generation
+        queue.async {
+            let rows = fileInfo(url)
+            DispatchQueue.main.async { [weak self] in
+                if self?.generation == generation { self?.details.show(rows) }
+            }
+        }
     }
 
     @objc func copy(_ sender: Any?) {
@@ -244,6 +292,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             case "r": rotateRight(nil)
             case "R": rotateLeft(nil)
             case "f": window!.toggleFullScreen(nil)
+            case "t": toggleStrip(nil)
+            case "i": toggleDetails(nil)
             default: return false
             }
         }
@@ -284,7 +334,12 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 }
 
-private final class DropView: NSView {
+/// Lays out the picture, the thumbnails below it and the details beside it,
+/// and takes dropped files.
+private final class ContentView: NSView {
+    var fill: [NSView] = []
+    var strip: NSView?
+    var details: NSView?
     var onDrop: ((URL) -> Void)?
 
     init() {
@@ -293,6 +348,23 @@ private final class DropView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        var area = safeAreaRect
+        if let strip, !strip.isHidden {
+            strip.frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: Strip.height)
+            area.origin.y += Strip.height
+            area.size.height -= Strip.height
+        }
+        if let details, !details.isHidden {
+            details.frame = NSRect(
+                x: area.maxX - DetailsView.width, y: area.minY, width: DetailsView.width,
+                height: area.height)
+            area.size.width -= DetailsView.width
+        }
+        fill.forEach { $0.frame = area }
+    }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 

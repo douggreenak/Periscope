@@ -30,6 +30,8 @@ void ps_loader_prefetch(const PsLoader *loader, const char *const *paths, size_t
 /* A cached small picture, `max` pixels on its long side. Status as for load. */
 PsImage *ps_loader_thumbnail(const PsLoader *loader, const char *path, uint32_t max,
                              int32_t *status);
+/* 1 if ps_loader_load would return at once. */
+int32_t ps_loader_is_cached(const PsLoader *loader, const char *path);
 /* The camera's own preview, to show while the full file decodes. May be NULL. */
 PsImage *ps_loader_preview(const PsLoader *loader, const char *path);
 

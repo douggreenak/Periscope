@@ -9,6 +9,7 @@ use gtk::{gdk, gio, glib};
 use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind};
 
 use crate::canvas::Canvas;
+use crate::strip::Strip;
 
 const PICTURES_AHEAD: usize = 2;
 
@@ -20,6 +21,14 @@ pub struct Viewer {
     video: gtk::Video,
     status: adw::StatusPage,
     toasts: adw::ToastOverlay,
+    strip: Strip,
+    split: adw::OverlaySplitView,
+    details: adw::PreferencesPage,
+    details_group: RefCell<Option<adw::PreferencesGroup>>,
+    /// Which change of picture the full-quality version has arrived for.
+    sharp: Cell<u64>,
+    /// When the current picture was asked for.
+    asked: Cell<Instant>,
     loader: Arc<Loader>,
     files: RefCell<Vec<PathBuf>>,
     index: Cell<usize>,
@@ -56,6 +65,8 @@ impl Viewer {
         for (label, action) in [
             ("Fit to Window", "win.fit"),
             ("Actual Size", "win.actual-size"),
+            ("Thumbnails", "win.thumbnails"),
+            ("Details", "win.details"),
             ("Full Screen", "win.fullscreen"),
             ("Show in Files", "win.show-in-files"),
             ("Copy", "win.copy"),
@@ -89,9 +100,27 @@ impl Viewer {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&stack));
 
+        let details = adw::PreferencesPage::new();
+        let split = adw::OverlaySplitView::new();
+        split.set_content(Some(&toasts));
+        split.set_sidebar(Some(&details));
+        split.set_sidebar_position(gtk::PackType::End);
+        split.set_show_sidebar(false);
+
+        // The strip needs the viewer to act on clicks, which does not exist yet.
+        let this: Rc<RefCell<std::rc::Weak<Viewer>>> = Rc::default();
+        let clicked = this.clone();
+        let strip = Strip::new(loader.clone(), move |index| {
+            let viewer = clicked.borrow().upgrade();
+            if let Some(viewer) = viewer {
+                viewer.go(index);
+            }
+        });
+
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.set_content(Some(&toasts));
+        view.set_content(Some(&split));
+        view.add_bottom_bar(&strip.widget);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -100,7 +129,10 @@ impl Viewer {
             .title("Periscope")
             .content(&view)
             .build();
-        window.connect_fullscreened_notify(move |w| view.set_reveal_top_bars(!w.is_fullscreen()));
+        window.connect_fullscreened_notify(move |w| {
+            view.set_reveal_top_bars(!w.is_fullscreen());
+            view.set_reveal_bottom_bars(!w.is_fullscreen());
+        });
 
         let viewer = Rc::new(Viewer {
             window,
@@ -110,12 +142,19 @@ impl Viewer {
             video,
             status,
             toasts,
+            strip,
+            split,
+            details,
+            details_group: RefCell::default(),
+            sharp: Cell::new(0),
+            asked: Cell::new(started),
             loader,
             files: RefCell::default(),
             index: Cell::new(0),
             generation: Cell::new(0),
             started,
         });
+        this.replace(Rc::downgrade(&viewer));
         viewer.add_actions();
         viewer.add_input();
         viewer.show_empty();
@@ -127,6 +166,7 @@ impl Viewer {
             Ok(folder) => {
                 self.index.set(folder.index);
                 self.files.replace(folder.files);
+                self.strip.set_files(&self.files.borrow());
                 self.show();
             }
             Err(e) => self.toast(&format!("Cannot open: {e}")),
@@ -201,10 +241,12 @@ impl Viewer {
     fn show(self: &Rc<Self>) {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        self.asked.set(Instant::now());
         self.stop_video();
 
         let Some(path) = self.current() else {
             self.canvas.show_picture(None);
+            self.show_details();
             self.show_empty();
             return;
         };
@@ -215,6 +257,8 @@ impl Viewer {
             .set_subtitle(&format!("{} of {count}", self.index.get() + 1));
         self.window.set_title(Some(&format!("{name} — Periscope")));
         self.set_actions_enabled(true);
+        self.strip.select(self.index.get());
+        self.show_details();
         self.prefetch();
 
         if kind_of(&path) == Some(MediaKind::Video) {
@@ -231,6 +275,10 @@ impl Viewer {
             self.video.set_media_stream(Some(&media));
             self.stack.set_visible_child_name("video");
             return;
+        }
+
+        if !self.loader.is_cached(&path) {
+            self.show_preview(&path, generation);
         }
 
         let viewer = self.clone();
@@ -252,15 +300,75 @@ impl Viewer {
         });
     }
 
-    fn present(self: &Rc<Self>, picture: Arc<Image>, generation: u64) {
-        self.canvas.show_picture(Some(texture(&picture, 0)));
-        self.stack.set_visible_child_name("picture");
+    /// Shows the camera's own preview while the full picture decodes.
+    fn show_preview(self: &Rc<Self>, path: &Path, generation: u64) {
+        let viewer = self.clone();
+        let loader = self.loader.clone();
+        let path = path.to_path_buf();
+        glib::spawn_future_local(async move {
+            let preview = gio::spawn_blocking(move || loader.preview(&path)).await;
+            if viewer.generation.get() != generation || viewer.sharp.get() == generation {
+                return;
+            }
+            if let Ok(Some(preview)) = preview {
+                let preview = Arc::new(preview);
+                viewer.canvas.show_preview(texture(&preview, 0));
+                viewer.stack.set_visible_child_name("picture");
+                viewer.note_timing("preview");
+            }
+        });
+    }
+
+    fn note_timing(&self, what: &str) {
         if std::env::var_os("PERISCOPE_TIMING").is_some() {
             eprintln!(
-                "picture ready {:.0} ms after start",
-                self.started.elapsed().as_secs_f64() * 1000.0
+                "{what} ready {:.0} ms after start, {:.0} ms after asking",
+                self.started.elapsed().as_secs_f64() * 1000.0,
+                self.asked.get().elapsed().as_secs_f64() * 1000.0
             );
         }
+    }
+
+    /// Fills the side panel, if it is open.
+    fn show_details(self: &Rc<Self>) {
+        if let Some(group) = self.details_group.take() {
+            self.details.remove(&group);
+        }
+        let Some(path) = self.current() else {
+            return;
+        };
+        if !self.split.shows_sidebar() {
+            return;
+        }
+        let generation = self.generation.get();
+        let viewer = self.clone();
+        glib::spawn_future_local(async move {
+            let rows = gio::spawn_blocking(move || periscope_core::info(&path)).await;
+            if viewer.generation.get() != generation {
+                return;
+            }
+            let group = adw::PreferencesGroup::new();
+            group.set_title("Details");
+            for (label, value) in rows.unwrap_or_default() {
+                let row = adw::ActionRow::new();
+                row.set_title(label);
+                row.set_subtitle(&glib::markup_escape_text(&value));
+                row.set_subtitle_selectable(true);
+                row.add_css_class("property");
+                group.add(&row);
+            }
+            if let Some(old) = viewer.details_group.replace(Some(group.clone())) {
+                viewer.details.remove(&old);
+            }
+            viewer.details.add(&group);
+        });
+    }
+
+    fn present(self: &Rc<Self>, picture: Arc<Image>, generation: u64) {
+        self.sharp.set(generation);
+        self.canvas.show_picture(Some(texture(&picture, 0)));
+        self.stack.set_visible_child_name("picture");
+        self.note_timing("picture");
         if picture.frames.len() > 1 {
             self.animate(picture, 0, generation);
         }
@@ -323,6 +431,7 @@ impl Viewer {
                 files.retain(|p| *p != path);
                 let last = files.len().saturating_sub(1);
                 drop(files);
+                self.strip.set_files(&self.files.borrow());
                 self.index.set(self.index.get().min(last));
                 self.show();
                 self.toast("Moved to Trash");
@@ -368,6 +477,13 @@ impl Viewer {
         self.add_action("rotate", |v| v.canvas.rotate(true));
         self.add_action("rotate-back", |v| v.canvas.rotate(false));
         self.add_action("trash", |v| v.trash());
+        self.add_action("thumbnails", |v| {
+            v.strip.widget.set_visible(!v.strip.widget.is_visible())
+        });
+        self.add_action("details", |v| {
+            v.split.set_show_sidebar(!v.split.shows_sidebar());
+            v.show_details();
+        });
         self.add_action("copy", |v| v.copy());
         self.add_action("fullscreen", |v| {
             v.window.set_fullscreened(!v.window.is_fullscreen())
@@ -419,6 +535,8 @@ impl Viewer {
                 Key::R => "rotate-back",
                 Key::f | Key::F11 => "fullscreen",
                 Key::Delete => "trash",
+                Key::t => "thumbnails",
+                Key::i => "details",
                 Key::Escape if v.window.is_fullscreen() => "fullscreen",
                 _ => return glib::Propagation::Proceed,
             };
@@ -461,12 +579,17 @@ fn load(loader: &Loader, path: &Path) -> Result<Arc<Image>, String> {
     match loader.load(path) {
         Ok(picture) => Ok(picture),
         Err(Error::Failed(why)) => Err(why),
-        Err(Error::Unsupported) => system_load(path).map(Arc::new),
+        Err(Error::Unsupported) => system_load(path, None).map(Arc::new),
     }
 }
 
-fn system_load(path: &Path) -> Result<Image, String> {
-    let picture = gtk::gdk_pixbuf::Pixbuf::from_file(path).map_err(|e| e.message().to_string())?;
+pub fn system_load(path: &Path, max: Option<i32>) -> Result<Image, String> {
+    use gtk::gdk_pixbuf::Pixbuf;
+    let picture = match max {
+        Some(max) => Pixbuf::from_file_at_size(path, max, max),
+        None => Pixbuf::from_file(path),
+    }
+    .map_err(|e| e.message().to_string())?;
     let picture = picture.apply_embedded_orientation().unwrap_or(picture);
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     let (stride, channels) = (picture.rowstride() as usize, picture.n_channels() as usize);
@@ -490,7 +613,7 @@ fn system_load(path: &Path) -> Result<Image, String> {
 }
 
 /// Wraps a frame without copying it; the texture keeps the picture alive.
-fn texture(picture: &Arc<Image>, frame: usize) -> gdk::Texture {
+pub fn texture(picture: &Arc<Image>, frame: usize) -> gdk::Texture {
     struct Pixels(Arc<Image>, usize);
     impl AsRef<[u8]> for Pixels {
         fn as_ref(&self) -> &[u8] {

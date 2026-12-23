@@ -51,6 +51,35 @@ final class Loader: @unchecked Sendable {
             }
             return .failure(LoadError(message: "This file could not be read."))
         }
+        return picture(from: image)
+    }
+
+    func isCached(_ url: URL) -> Bool {
+        ps_loader_is_cached(handle, url.path) != 0
+    }
+
+    /// The camera's own preview, if the file has one.
+    func preview(_ url: URL) -> CGImage? {
+        guard let image = ps_loader_preview(handle, url.path),
+            case .success(let picture) = picture(from: image)
+        else { return nil }
+        return picture.frames[0].image
+    }
+
+    /// A small picture for the strip. Blocks.
+    func thumbnail(_ url: URL, size: Int) -> CGImage? {
+        var status: Int32 = 0
+        if let image = ps_loader_thumbnail(handle, url.path, UInt32(size), &status) {
+            if case .success(let picture) = picture(from: image) {
+                return picture.frames[0].image
+            }
+            return nil
+        }
+        return status == 1 ? systemLoad(url, maxSize: size)?.frames[0].image : nil
+    }
+
+    /// Takes ownership of a picture from the core.
+    private func picture(from image: OpaquePointer) -> Result<Picture, LoadError> {
         // Freed once the last CGImage made from it has gone.
         let owner = ImageOwner(image)
         let width = Int(ps_image_width(image))
@@ -85,13 +114,13 @@ final class Loader: @unchecked Sendable {
     }
 
     /// ImageIO covers what the core does not: HEIC, AVIF, JPEG XL, PSD and more.
-    private func systemLoad(_ url: URL) -> Picture? {
+    private func systemLoad(_ url: URL, maxSize: Int = 16384) -> Picture? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 16384,
+            kCGImageSourceThumbnailMaxPixelSize: maxSize,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
@@ -103,4 +132,14 @@ private final class ImageOwner {
     let pointer: OpaquePointer
     init(_ pointer: OpaquePointer) { self.pointer = pointer }
     deinit { ps_image_free(pointer) }
+}
+
+/// File details as label and value pairs.
+func fileInfo(_ url: URL) -> [(String, String)] {
+    guard let text = ps_info(url.path) else { return [] }
+    defer { ps_string_free(text) }
+    return String(cString: text).split(separator: "\n").compactMap {
+        let parts = $0.split(separator: "\t", maxSplits: 1)
+        return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+    }
 }

@@ -8,6 +8,7 @@ use gtk::{gio, glib};
 use periscope_core::{Loader, PixelOrder};
 
 mod canvas;
+mod strip;
 mod window;
 
 const APP_ID: &str = "io.github.douggreenak.Periscope";

@@ -6,6 +6,8 @@ final class PictureView: NSScrollView {
     private var image: CGImage?
     private var turns = 0
     private var fitted = true
+    /// A stand-in for a larger picture, so it may be drawn bigger than it is.
+    private var isPreview = false
 
     init() {
         super.init(frame: .zero)
@@ -27,8 +29,9 @@ final class PictureView: NSScrollView {
     /// Points per picture pixel at 100%.
     private var actualScale: CGFloat { 1 / (window?.backingScaleFactor ?? 1) }
 
-    func show(_ newImage: CGImage?) {
+    func show(_ newImage: CGImage?, preview: Bool = false) {
         image = newImage
+        isPreview = preview
         turns = 0
         fitted = true
         layoutImage()
@@ -52,7 +55,7 @@ final class PictureView: NSScrollView {
         surface.setFrameSize(turned ? NSSize(width: size.height, height: size.width) : size)
         surface.layer?.contents = turns == 0 ? image : rotated(image, turns: turns)
         minMagnification = min(fitScale, actualScale)
-        maxMagnification = 32 * actualScale
+        maxMagnification = max(32 * actualScale, fitScale)
         if fitted { fit() }
     }
 
@@ -60,7 +63,8 @@ final class PictureView: NSScrollView {
         let size = surface.frame.size
         guard size.width > 0, size.height > 0 else { return 1 }
         // Small pictures stay at their real size.
-        return min(frame.width / size.width, frame.height / size.height, actualScale)
+        let fit = min(frame.width / size.width, frame.height / size.height)
+        return isPreview ? fit : min(fit, actualScale)
     }
 
     func fit() {

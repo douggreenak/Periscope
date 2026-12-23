@@ -138,6 +138,15 @@ pub unsafe extern "C" fn ps_loader_thumbnail(
     image
 }
 
+/// 1 if `ps_loader_load` would return at once.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_is_cached(loader: *const Loader, path: *const c_char) -> i32 {
+    match (loader.as_ref(), to_path(path)) {
+        (Some(loader), Some(path)) => loader.is_cached(path) as i32,
+        _ => 0,
+    }
+}
+
 /// The preview stored in the file, or null.
 #[no_mangle]
 pub unsafe extern "C" fn ps_loader_preview(
