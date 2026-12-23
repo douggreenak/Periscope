@@ -2,8 +2,8 @@
 
 A very fast photo and video viewer with a native interface on Linux, macOS and Windows.
 
-**Status:** early. All three apps open, browse and play files, but there are no packaged
-releases yet. See the [roadmap](ROADMAP.md).
+**Status:** early. All three apps open, browse and play files, with a thumbnail strip and a
+details panel, but there are no packaged releases yet. See the [roadmap](ROADMAP.md).
 
 | | Interface | Video |
 |---|---|---|
@@ -20,13 +20,18 @@ shared Rust core (`core/`).
 |---|---|---|---|
 | JPEG, PNG, GIF, WebP, BMP, TIFF, SVG and others the core reads | yes | yes | yes |
 | AVIF | yes | yes | yes |
-| HEIC, JPEG XL | yes | yes | needs codecs from the Microsoft Store |
+| JPEG XL, Photoshop (flattened) | yes | yes | yes |
+| HEIC | yes | yes | needs codecs from the Microsoft Store |
 | Camera RAW (embedded preview) | yes | yes | yes |
 | MP4 | yes | yes | yes |
 | MKV, WebM | yes | **no** | yes |
 
-"Yes" for Linux depends on the system's image loaders and GStreamer plugins. RAW support
-has only been tested with a synthetic file, not with files from real cameras.
+"Yes" for Linux depends on the system's image loaders and GStreamer plugins.
+
+RAW was checked against one public-domain sample from [raw.pixls.us](https://raw.pixls.us)
+for each of 16 formats. ARW, CR2, CR3, DNG, ERF, MRW, NEF, NRW, ORF, PEF, RAF, RW2, RWL,
+SRW and X3F show the camera's preview; for some older cameras that preview is small (as
+little as 640×424). Hasselblad 3FR has no preview to show and does not open in the core.
 
 ## Build
 
@@ -64,6 +69,8 @@ open macos/build/Periscope.app
 | R, Shift+R | Rotate |
 | F | Full screen |
 | Space | Play or pause; next picture |
+| T | Show or hide thumbnails |
+| I | Show or hide details |
 | Delete (⌘⌫ on macOS) | Move to trash |
 | Ctrl+O (⌘O) | Open |
 

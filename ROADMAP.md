@@ -6,13 +6,13 @@ Version 1.0 is a **viewer**: open a file, move through its folder, zoom, play vi
 light file actions (rotate, delete to trash, copy, show in folder). Library management,
 cloud sync and photo editing are out of scope for 1.0.
 
-## Architecture (proposed)
+## Architecture
 
 One shared core, three native front ends.
 
 ```
   Linux UI            macOS UI              Windows UI
-  GTK4 + libadwaita   AppKit/SwiftUI+Metal  WinUI 3
+  GTK4 + libadwaita   AppKit                WinUI 3
         \                    |                   /
          ------------- C ABI boundary -----------
                              |
@@ -20,7 +20,7 @@ One shared core, three native front ends.
      format detection, decoding, cache, prefetch, thumbnails,
      folder listing and sorting, metadata, colour management
                              |
-          image decoders            libmpv (FFmpeg) for video
+       Rust image decoders     system players for video
 ```
 
 Why: decoding, caching and file handling are written and tested once, while windows, menus,
@@ -33,7 +33,7 @@ keeping them updated are part of the plan.
 - **Video** uses each system's own player (GStreamer, AVFoundation, Windows Media) instead of
   libmpv. It was the shortest route to working video. The gap is MKV and WebM on macOS;
   libmpv remains the way to close it.
-- **HEIC, AVIF, JPEG XL** go to the system's decoders instead of bundled libraries.
+- **HEIC and AVIF** go to the system's decoders. **JPEG XL and PSD** are read by the core.
 - **RAW** shows the camera's embedded preview. Full RAW development (LibRaw) is still to do.
 
 ## Format support
@@ -72,12 +72,17 @@ First builds, on test machines that are not the reference laptop:
 
 | Measure | Result |
 |---|---|
-| Decode a 24 MP JPEG (Linux, 8 threads) | 190 ms (target: under 100 ms) |
+| Decode a 24 MP JPEG (Linux, i7-6700) | 190 ms (target: under 100 ms) |
+| Jump to an unread camera JPEG, running app (Linux) | preview at 52 ms, full at 197 ms |
+| Step to an already read-ahead neighbour (Linux, before redraw) | about 1 ms |
 | Start to first picture, Linux (virtual display, small file) | about 360 ms |
 | Start to first picture, Windows (i7-6700, over Remote Desktop) | about 600 ms warm, 1600 ms first run |
 | Start to first picture, macOS (VM without graphics acceleration) | 1800 to 2000 ms |
 
-The speed targets are not met yet.
+A faster JPEG library would not close the gap: libjpeg-turbo takes 174 ms for the same file
+on this CPU, and 141 ms even at half size. Showing the camera's preview first is what helps.
+
+The cold-start target is not met on macOS or Windows.
 
 ## Milestones
 
@@ -105,7 +110,7 @@ so no milestone is complete yet.
 - [ ] AVIF, JPEG XL, HEIC, TIFF, SVG, PSD, EXR, HDR
 - [ ] RAW with preview first, full decode on demand
 - [x] Animation
-- [ ] Sample-file test collection and decoder fuzzing
+- [ ] Sample-file test collection and decoder fuzzing (random-damage stress example exists)
 
 **Exit:** every image row in the format table passes.
 
@@ -113,14 +118,17 @@ so no milestone is complete yet.
 - [ ] Play, pause, seek, volume, loop, frame step
 - [ ] Hardware decoding with software fallback
 - [ ] Subtitles and audio track selection
-- [ ] Video thumbnails
+- [ ] Video thumbnails (Windows only so far)
 
 **Exit:** photos and videos in one folder browse seamlessly.
 
 ### M4: Browsing and file actions
-- [ ] Thumbnail strip and grid
-- [ ] Sort, rotate, delete to trash, copy, rename, drag and drop
-- [ ] Metadata panel, keyboard shortcuts, settings
+- [x] Thumbnail strip
+- [ ] Thumbnail grid, thumbnail cache on disk
+- [x] Rotate, delete to trash, copy, drag and drop (drag and drop untested)
+- [ ] Sort options, rename
+- [x] Details panel, keyboard shortcuts
+- [ ] Settings
 
 **Exit:** Linux feature set for 1.0 is complete.
 
@@ -150,7 +158,7 @@ HDR display output, side-by-side compare, rating and culling, simple edits, slid
 
 | Risk | Plan |
 |---|---|
-| libmpv's embedding API draws with OpenGL or in software; macOS has deprecated OpenGL and WinUI 3 is built on Direct3D | Test in M0; fall back to native video APIs if needed |
+| libmpv's embedding API draws with OpenGL or in software; macOS has deprecated OpenGL and WinUI 3 is built on Direct3D | Native video APIs are in use; revisit for MKV and WebM on macOS |
 | WinUI 3 start-up cost may miss the cold-start target | Measure in M0; consider a lighter Win32 window |
 | HEVC (HEIC, H.265) carries patent licensing concerns | Prefer operating system decoders where they exist; review before release |
 | Licences of LibRaw, libheif, FFmpeg and mpv limit how the app can be distributed | Settle the licence in M0; track every dependency |
