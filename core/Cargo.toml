@@ -11,6 +11,8 @@ image = "0.25.10"
 kamadak-exif = "0.6.2"
 moxcms = "0.9.3"
 resvg = "0.51.0"
+zune-core = "0.5"
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 tempfile = "3.27.0"

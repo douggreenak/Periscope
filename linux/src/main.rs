@@ -1,1 +1,51 @@
-fn main() {}
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use periscope_core::{Loader, PixelOrder};
+
+mod canvas;
+mod window;
+
+const APP_ID: &str = "io.github.douggreenak.Periscope";
+
+fn main() -> glib::ExitCode {
+    let started = Instant::now();
+    // Start decoding the requested file while the window is still being built.
+    let loader = Arc::new(Loader::new(PixelOrder::Rgba));
+    if let Some(path) = std::env::args_os().nth(1) {
+        loader.prefetch([std::path::absolute(&path).unwrap_or_else(|_| path.into())]);
+    }
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
+
+    let viewer: Rc<RefCell<Option<Rc<window::Viewer>>>> = Rc::default();
+    let get = move |app: &adw::Application| {
+        // Reuse the window while it is open.
+        let existing = viewer
+            .borrow()
+            .clone()
+            .filter(|v| v.window.application().is_some());
+        let v = existing.unwrap_or_else(|| window::Viewer::new(app, loader.clone(), started));
+        viewer.replace(Some(v.clone()));
+        v.window.present();
+        v
+    };
+
+    let activate = get.clone();
+    app.connect_activate(move |app| {
+        activate(app);
+    });
+    app.connect_open(move |app, files, _| {
+        let v = get(app);
+        if let Some(path) = files.first().and_then(|f| f.path()) {
+            v.open(&path);
+        }
+    });
+    app.run()
+}

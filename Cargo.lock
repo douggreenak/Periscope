@@ -1284,6 +1284,8 @@ dependencies = [
  "moxcms 0.9.3",
  "resvg",
  "tempfile",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

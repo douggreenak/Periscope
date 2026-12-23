@@ -1,0 +1,256 @@
+//! Draws one picture with zoom, pan and rotation.
+
+use std::cell::{Cell, RefCell};
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib, graphene, gsk};
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Canvas {
+        pub texture: RefCell<Option<gdk::Texture>>,
+        /// Screen pixels per picture pixel; `None` fits the window.
+        pub zoom: Cell<Option<f64>>,
+        /// Offset of the picture's centre from the window's, in widget units.
+        pub pan: Cell<(f64, f64)>,
+        pub quarter_turns: Cell<u8>,
+        pub pointer: Cell<(f64, f64)>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Canvas {
+        const NAME: &'static str = "PeriscopeCanvas";
+        type Type = super::Canvas;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for Canvas {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_hexpand(true);
+            obj.set_vexpand(true);
+            obj.set_overflow(gtk::Overflow::Hidden);
+            obj.add_gestures();
+        }
+    }
+
+    impl WidgetImpl for Canvas {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let Some(texture) = self.texture.borrow().clone() else {
+                return;
+            };
+            let scale = obj.scale();
+            let (w, h) = (
+                texture.width() as f32 * scale as f32,
+                texture.height() as f32 * scale as f32,
+            );
+            let (dx, dy) = self.pan.get();
+            // Show individual pixels when zoomed far in, smooth otherwise.
+            let filter = if scale * obj.scale_factor() as f64 >= 4.0 {
+                gsk::ScalingFilter::Nearest
+            } else {
+                gsk::ScalingFilter::Trilinear
+            };
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(
+                (obj.width() as f64 / 2.0 + dx) as f32,
+                (obj.height() as f64 / 2.0 + dy) as f32,
+            ));
+            snapshot.rotate(90.0 * self.quarter_turns.get() as f32);
+            snapshot.append_scaled_texture(
+                &texture,
+                filter,
+                &graphene::Rect::new(-w / 2.0, -h / 2.0, w, h),
+            );
+            snapshot.restore();
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            self.obj().clamp_pan();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct Canvas(ObjectSubclass<imp::Canvas>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        glib::Object::new()
+    }
+}
+
+impl Canvas {
+    /// Shows a new picture, fitted and unrotated.
+    pub fn show_picture(&self, texture: Option<gdk::Texture>) {
+        let imp = self.imp();
+        imp.texture.replace(texture);
+        imp.zoom.set(None);
+        imp.pan.set((0.0, 0.0));
+        imp.quarter_turns.set(0);
+        self.queue_draw();
+    }
+
+    /// Replaces the pixels, keeping the view: used for animation frames.
+    pub fn set_frame(&self, texture: gdk::Texture) {
+        self.imp().texture.replace(Some(texture));
+        self.queue_draw();
+    }
+
+    /// Picture size as it appears, so width and height swap when turned.
+    fn shown_size(&self) -> Option<(f64, f64)> {
+        let texture = self.imp().texture.borrow();
+        let t = texture.as_ref()?;
+        let (w, h) = (t.width() as f64, t.height() as f64);
+        Some(if self.imp().quarter_turns.get() % 2 == 1 {
+            (h, w)
+        } else {
+            (w, h)
+        })
+    }
+
+    fn fit_scale(&self) -> f64 {
+        let Some((w, h)) = self.shown_size() else {
+            return 1.0;
+        };
+        let fit = (self.width() as f64 / w).min(self.height() as f64 / h);
+        // Small pictures stay at their real size.
+        fit.min(1.0 / self.scale_factor() as f64).max(0.0001)
+    }
+
+    /// Widget units per picture pixel.
+    fn scale(&self) -> f64 {
+        match self.imp().zoom.get() {
+            Some(z) => z / self.scale_factor() as f64,
+            None => self.fit_scale(),
+        }
+    }
+
+    pub fn fit(&self) {
+        self.imp().zoom.set(None);
+        self.imp().pan.set((0.0, 0.0));
+        self.queue_draw();
+    }
+
+    pub fn actual_size(&self) {
+        self.imp().zoom.set(Some(1.0));
+        self.clamp_pan();
+        self.queue_draw();
+    }
+
+    /// Zooms by `factor`, keeping the point `at` (widget coordinates) still.
+    pub fn zoom_by(&self, factor: f64, at: Option<(f64, f64)>) {
+        if self.shown_size().is_none() {
+            return;
+        }
+        let device = self.scale_factor() as f64;
+        let old = self.scale();
+        let lowest = self.fit_scale().min(1.0 / device);
+        let new = (old * factor).clamp(lowest, 32.0 / device);
+        let centre = (self.width() as f64 / 2.0, self.height() as f64 / 2.0);
+        let at = at.unwrap_or(centre);
+        let (px, py) = self.imp().pan.get();
+        let ratio = new / old;
+        let (ox, oy) = (at.0 - centre.0, at.1 - centre.1);
+        self.imp()
+            .pan
+            .set((ox - (ox - px) * ratio, oy - (oy - py) * ratio));
+        self.imp().zoom.set(Some(new * device));
+        self.clamp_pan();
+        self.queue_draw();
+    }
+
+    pub fn rotate(&self, clockwise: bool) {
+        let step = if clockwise { 1 } else { 3 };
+        let turns = &self.imp().quarter_turns;
+        turns.set((turns.get() + step) % 4);
+        self.fit();
+    }
+
+    fn clamp_pan(&self) {
+        let Some((w, h)) = self.shown_size() else {
+            return;
+        };
+        let scale = self.scale();
+        let max_x = ((w * scale - self.width() as f64) / 2.0).max(0.0);
+        let max_y = ((h * scale - self.height() as f64) / 2.0).max(0.0);
+        let (x, y) = self.imp().pan.get();
+        self.imp()
+            .pan
+            .set((x.clamp(-max_x, max_x), y.clamp(-max_y, max_y)));
+    }
+
+    fn add_gestures(&self) {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = canvas)]
+            self,
+            move |_, x, y| canvas.imp().pointer.set((x, y))
+        ));
+        self.add_controller(motion);
+
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.connect_scroll(glib::clone!(
+            #[weak(rename_to = canvas)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |controller, _, dy| {
+                // Touchpads report pixels, wheels report notches.
+                let notches = match controller.unit() {
+                    gdk::ScrollUnit::Surface => dy / 50.0,
+                    _ => dy,
+                };
+                canvas.zoom_by(1.2f64.powf(-notches), Some(canvas.imp().pointer.get()));
+                glib::Propagation::Stop
+            }
+        ));
+        self.add_controller(scroll);
+
+        let drag = gtk::GestureDrag::new();
+        let origin = std::rc::Rc::new(Cell::new((0.0, 0.0)));
+        drag.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = canvas)]
+            self,
+            #[strong]
+            origin,
+            move |_, _, _| origin.set(canvas.imp().pan.get())
+        ));
+        drag.connect_drag_update(glib::clone!(
+            #[weak(rename_to = canvas)]
+            self,
+            move |_, dx, dy| {
+                let (x, y) = origin.get();
+                canvas.imp().pan.set((x + dx, y + dy));
+                canvas.clamp_pan();
+                canvas.queue_draw();
+            }
+        ));
+        self.add_controller(drag);
+
+        let pinch = gtk::GestureZoom::new();
+        let last = std::rc::Rc::new(Cell::new(1.0));
+        pinch.connect_begin(glib::clone!(
+            #[strong]
+            last,
+            move |_, _| last.set(1.0)
+        ));
+        pinch.connect_scale_changed(glib::clone!(
+            #[weak(rename_to = canvas)]
+            self,
+            move |gesture, total| {
+                canvas.zoom_by(total / last.replace(total), gesture.bounding_box_center());
+            }
+        ));
+        self.add_controller(pinch);
+    }
+}

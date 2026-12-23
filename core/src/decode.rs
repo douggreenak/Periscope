@@ -81,11 +81,66 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
         return Err(Error::Unsupported);
     }
 
+    if format == ImageFormat::Jpeg {
+        if let Some(picture) = jpeg(path) {
+            return Ok(picture);
+        }
+    }
     if let Some(animation) = animation(path, format)? {
         return Ok(animation);
     }
 
     still(reader, None)
+}
+
+fn unsupported_or_failed(e: image::ImageError) -> Error {
+    match e {
+        image::ImageError::Unsupported(_) => Error::Unsupported,
+        e => failed(e),
+    }
+}
+
+/// The common case, decoded straight to RGBA: converting afterwards costs as
+/// much as half the decode. `None` leaves odd files to the general path.
+fn jpeg(path: &Path) -> Option<Image> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+
+    let data = std::fs::read(path).ok()?;
+    let options = DecoderOptions::default()
+        .set_max_width(65_535)
+        .set_max_height(65_535)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&data), options);
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    if width as u64 * height as u64 * 4 > MAX_BYTES {
+        return None;
+    }
+    let pixels = decoder.decode().ok()?;
+    let orientation = decoder
+        .exif()
+        .and_then(|e| Orientation::from_exif_chunk(e))
+        .unwrap_or(Orientation::NoTransforms);
+    let icc = decoder.icc_profile();
+
+    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+    let mut picture = DynamicImage::ImageRgba8(buffer);
+    picture.apply_orientation(orientation);
+    let DynamicImage::ImageRgba8(mut rgba) = picture else {
+        return None;
+    };
+    if let Some(icc) = icc {
+        convert_to_srgb(&mut rgba, &icc);
+    }
+    let (width, height) = rgba.dimensions();
+    Some(Image {
+        width,
+        height,
+        frames: vec![Frame {
+            pixels: rgba.into_raw(),
+            delay_ms: 0,
+        }],
+    })
 }
 
 fn still<R: std::io::BufRead + std::io::Seek>(
@@ -96,14 +151,14 @@ fn still<R: std::io::BufRead + std::io::Seek>(
     limits.max_alloc = Some(MAX_BYTES);
     reader.limits(limits);
 
-    let mut decoder = reader.into_decoder().map_err(failed)?;
+    let mut decoder = reader.into_decoder().map_err(unsupported_or_failed)?;
     let mut orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     if orientation == Orientation::NoTransforms {
         orientation = fallback_orientation.unwrap_or(orientation);
     }
     let icc = decoder.icc_profile().ok().flatten();
 
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
     picture.apply_orientation(orientation);
     Ok(finish(picture, icc.as_deref()))
 }
@@ -114,18 +169,28 @@ fn finish(picture: DynamicImage, icc: Option<&[u8]>) -> Image {
         picture,
         DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)
     );
-    let picture = if linear { encode_srgb(picture) } else { picture };
+    let picture = if linear {
+        encode_srgb(picture)
+    } else {
+        picture
+    };
+    let has_alpha = picture.color().has_alpha();
     let mut rgba = picture.into_rgba8();
     let (width, height) = rgba.dimensions();
     if let Some(icc) = icc {
         convert_to_srgb(&mut rgba, icc);
     }
     let mut pixels = rgba.into_raw();
-    premultiply(&mut pixels);
+    if has_alpha {
+        premultiply(&mut pixels);
+    }
     Image {
         width,
         height,
-        frames: vec![Frame { pixels, delay_ms: 0 }],
+        frames: vec![Frame {
+            pixels,
+            delay_ms: 0,
+        }],
     }
 }
 
@@ -252,7 +317,7 @@ fn svg(path: &Path) -> Result<Image, Error> {
     };
     // System fonts are slow to list; this loads them only if the drawing has text.
     static FONTS: std::sync::LazyLock<usvg::FontdbResolver> =
-        std::sync::LazyLock::new(usvg::FontdbResolver::system);
+        std::sync::LazyLock::new(|| usvg::FontdbResolver::new(system_fonts));
     let resolvers = usvg::Resolvers {
         font: &*FONTS,
         ..Default::default()
@@ -278,6 +343,62 @@ fn svg(path: &Path) -> Result<Image, Error> {
             delay_ms: 0,
         }],
     })
+}
+
+/// The installed fonts. SVG's generic families default to Windows fonts, so
+/// point each at one that exists here, or text silently disappears.
+fn system_fonts() -> resvg::usvg::fontdb::Database {
+    use resvg::usvg::fontdb::Database;
+
+    let mut fonts = Database::new();
+    fonts.load_system_fonts();
+    let present = |fonts: &Database, names: &[&str]| {
+        names
+            .iter()
+            .find(|name| {
+                fonts
+                    .faces()
+                    .any(|f| f.families.iter().any(|(family, _)| family == *name))
+            })
+            .map(|name| name.to_string())
+    };
+    if let Some(name) = present(
+        &fonts,
+        &[
+            "Times New Roman",
+            "Liberation Serif",
+            "DejaVu Serif",
+            "Noto Serif",
+            "Times",
+        ],
+    ) {
+        fonts.set_serif_family(name);
+    }
+    if let Some(name) = present(
+        &fonts,
+        &[
+            "Arial",
+            "Liberation Sans",
+            "DejaVu Sans",
+            "Noto Sans",
+            "Helvetica",
+        ],
+    ) {
+        fonts.set_sans_serif_family(name);
+    }
+    if let Some(name) = present(
+        &fonts,
+        &[
+            "Courier New",
+            "Liberation Mono",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Menlo",
+        ],
+    ) {
+        fonts.set_monospace_family(name);
+    }
+    fonts
 }
 
 /// Cameras store a ready-made JPEG inside RAW files. Show the largest one.

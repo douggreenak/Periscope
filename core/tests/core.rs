@@ -18,7 +18,10 @@ fn save_rgb(path: &Path, w: u32, h: u32, format: ImageFormat) {
 fn names_sort_like_a_person_would() {
     let mut names = vec!["img10.jpg", "IMG2.jpg", "img1.jpg", "img002b.jpg", "a.png"];
     names.sort_by(|a, b| natural_cmp(a, b));
-    assert_eq!(names, ["a.png", "img1.jpg", "IMG2.jpg", "img002b.jpg", "img10.jpg"]);
+    assert_eq!(
+        names,
+        ["a.png", "img1.jpg", "IMG2.jpg", "img002b.jpg", "img10.jpg"]
+    );
 }
 
 #[test]
@@ -72,7 +75,10 @@ fn transparency_is_premultiplied_and_bgra_swaps_channels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("half.png");
     solid(2, 2, [200, 100, 0, 128]).save(&path).unwrap();
-    assert_eq!(&decode(&path).unwrap().frames[0].pixels[..4], [100, 50, 0, 128]);
+    assert_eq!(
+        &decode(&path).unwrap().frames[0].pixels[..4],
+        [100, 50, 0, 128]
+    );
     let bgra = Loader::new(PixelOrder::Bgra).load(&path).unwrap();
     assert_eq!(&bgra.frames[0].pixels[..4], [0, 50, 100, 128]);
 }
