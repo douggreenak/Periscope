@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
-use periscope_core::{decode, natural_cmp, Error, Folder, Loader, PixelOrder};
+use periscope_core::{
+    decode, embedded_preview, info, natural_cmp, thumbnail, Error, Folder, Loader, PixelOrder,
+};
 
 fn solid(w: u32, h: u32, colour: [u8; 4]) -> RgbaImage {
     RgbaImage::from_pixel(w, h, Rgba(colour))
@@ -150,4 +152,82 @@ fn bad_files_fail_cleanly() {
     let heic = dir.path().join("a.heic");
     std::fs::write(&heic, b"\0\0\0\x18ftypheic").unwrap();
     assert!(matches!(decode(&heic), Err(Error::Unsupported)));
+}
+
+#[test]
+fn thumbnails_fit_the_requested_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.png");
+    solid(400, 100, [0, 0, 255, 255]).save(&path).unwrap();
+    let small = thumbnail(&path, 128).unwrap();
+    assert_eq!((small.width, small.height), (128, 32));
+    assert_eq!(&small.frames[0].pixels[..4], [0, 0, 255, 255]);
+    assert!(matches!(
+        thumbnail(&dir.path().join("a.mp4"), 128),
+        Err(Error::Unsupported)
+    ));
+}
+
+#[test]
+fn a_camera_preview_is_used_for_quick_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let (large, small) = (dir.path().join("l.jpg"), dir.path().join("s.jpg"));
+    save_rgb(&large, 3000, 2000, ImageFormat::Jpeg);
+    save_rgb(&small, 1200, 800, ImageFormat::Jpeg);
+    assert!(embedded_preview(&large).is_none());
+    // Cameras append a smaller copy after the main picture.
+    let mut both = std::fs::read(&large).unwrap();
+    both.extend(std::fs::read(&small).unwrap());
+    let path = dir.path().join("camera.jpg");
+    std::fs::write(&path, both).unwrap();
+    assert_eq!(embedded_preview(&path).unwrap().width, 1200);
+    assert_eq!(decode(&path).unwrap().width, 3000);
+    assert_eq!(thumbnail(&path, 200).unwrap().width, 200);
+}
+
+#[test]
+fn a_spoiled_minolta_preview_is_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let jpeg = dir.path().join("p.jpg");
+    save_rgb(&jpeg, 640, 480, ImageFormat::Jpeg);
+    let mut raw = vec![0u8; 128];
+    raw.extend(std::fs::read(&jpeg).unwrap());
+    raw[128] = 0x02;
+    let path = dir.path().join("a.mrw");
+    std::fs::write(&path, raw).unwrap();
+    assert_eq!(decode(&path).unwrap().width, 640);
+}
+
+#[test]
+fn info_reports_size_and_dimensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    solid(30, 20, [1, 2, 3, 255]).save(&path).unwrap();
+    let rows = info(&path);
+    assert!(rows
+        .iter()
+        .any(|(k, v)| *k == "Dimensions" && v.starts_with("30 × 20")));
+    assert!(rows.iter().any(|(k, _)| *k == "Size"));
+}
+
+#[test]
+fn photoshop_and_jpeg_xl_files_are_read_by_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    // A 2x1 RGB Photoshop file with no layers: header, three empty sections,
+    // then raw planar pixels.
+    let mut psd = b"8BPS".to_vec();
+    psd.extend([
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 2, 0, 8, 0, 3,
+    ]);
+    psd.extend([0; 12]);
+    psd.extend([0, 0, 255, 0, 0, 255, 0, 0]);
+    let path = dir.path().join("a.psd");
+    std::fs::write(&path, psd).unwrap();
+    let picture = decode(&path).unwrap();
+    assert_eq!((picture.width, picture.height), (2, 1));
+    assert_eq!(picture.frames[0].pixels, [255, 0, 0, 255, 0, 255, 0, 255]);
+
+    let broken = dir.path().join("b.jxl");
+    std::fs::write(&broken, b"not a jpeg xl file").unwrap();
+    assert!(matches!(decode(&broken), Err(Error::Failed(_))));
 }

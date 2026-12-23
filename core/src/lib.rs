@@ -3,8 +3,12 @@
 mod decode;
 mod ffi;
 mod folder;
+mod info;
 mod loader;
+mod preview;
 
 pub use decode::{decode, Error, Frame, Image};
 pub use folder::{kind_of, natural_cmp, Folder, MediaKind};
+pub use info::info;
 pub use loader::{Loader, PixelOrder};
+pub use preview::{embedded_preview, thumbnail};

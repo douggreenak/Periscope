@@ -13,6 +13,7 @@ pub enum PixelOrder {
 }
 
 const CACHE_BYTES: usize = 768 * 1024 * 1024;
+const THUMBNAIL_BYTES: usize = 96 * 1024 * 1024;
 const WORKERS: usize = 2;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -41,6 +42,7 @@ struct State {
     busy: HashMap<Key, ()>,
     queue: VecDeque<PathBuf>,
     closed: bool,
+    thumbnails: Vec<((Key, u32), Arc<Image>)>,
 }
 
 struct Shared {
@@ -72,6 +74,33 @@ impl Loader {
     /// Blocks, so call it from a background thread.
     pub fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
         self.shared.load(path)
+    }
+
+    /// A small picture for a strip or grid, cached. Blocks.
+    pub fn thumbnail(&self, path: &Path, max: u32) -> Result<Arc<Image>, Error> {
+        let key = (Key::new(path), max);
+        {
+            let state = self.shared.state.lock().unwrap();
+            if let Some((_, image)) = state.thumbnails.iter().find(|(k, _)| *k == key) {
+                return Ok(image.clone());
+            }
+        }
+        let image = Arc::new(self.shared.ordered(crate::preview::thumbnail(path, max)?));
+        let mut state = self.shared.state.lock().unwrap();
+        state.thumbnails.push((key, image.clone()));
+        let mut total: usize = state.thumbnails.iter().map(|(_, i)| i.bytes()).sum();
+        while total > THUMBNAIL_BYTES && state.thumbnails.len() > 1 {
+            total -= state.thumbnails.remove(0).1.bytes();
+        }
+        Ok(image)
+    }
+
+    /// Something to show at once while `load` works: the file's own preview.
+    pub fn preview(&self, path: &Path) -> Option<Image> {
+        let image = std::panic::catch_unwind(|| crate::preview::embedded_preview(path))
+            .ok()
+            .flatten()?;
+        Some(self.shared.ordered(image))
     }
 
     /// Replaces the read-ahead list; the first path is the most urgent.
@@ -106,6 +135,17 @@ impl Drop for Busy<'_> {
 }
 
 impl Shared {
+    fn ordered(&self, mut image: Image) -> Image {
+        if self.order == PixelOrder::Bgra {
+            for frame in &mut image.frames {
+                for p in frame.pixels.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                }
+            }
+        }
+        image
+    }
+
     fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
         let key = Key::new(path);
         let mut state = self.state.lock().unwrap();
@@ -126,16 +166,9 @@ impl Shared {
         let busy = Busy(self, key.clone());
 
         // A decoder bug must show as a broken file, not take the app down.
-        let mut image = std::panic::catch_unwind(|| decode(path))
+        let image = std::panic::catch_unwind(|| decode(path))
             .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())))?;
-        if self.order == PixelOrder::Bgra {
-            for frame in &mut image.frames {
-                for p in frame.pixels.chunks_exact_mut(4) {
-                    p.swap(0, 2);
-                }
-            }
-        }
-        let image = Arc::new(image);
+        let image = Arc::new(self.ordered(image));
 
         let mut state = self.state.lock().unwrap();
         state.cache.retain(|(k, _)| k.path != key.path);

@@ -1,6 +1,6 @@
 use std::fmt;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
@@ -8,18 +8,11 @@ use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::folder::extension;
+use crate::preview::{is_raw, raw_preview};
 
 /// Largest single picture, and largest total for all frames of an animation.
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ANIMATION_BYTES: usize = 512 * 1024 * 1024;
-/// RAW files larger than this are not scanned for a preview.
-const MAX_RAW_BYTES: u64 = 256 * 1024 * 1024;
-
-const RAW_EXTENSIONS: &[&str] = &[
-    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
-    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
-];
-
 #[derive(Debug)]
 pub enum Error {
     /// The core has no decoder; the platform's own decoder should try.
@@ -38,7 +31,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn failed(e: impl fmt::Display) -> Error {
+pub(crate) fn failed(e: impl fmt::Display) -> Error {
     Error::Failed(e.to_string())
 }
 
@@ -67,8 +60,13 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
     if ext == "svg" || ext == "svgz" {
         return svg(path);
     }
-    if RAW_EXTENSIONS.contains(&ext.as_str()) {
+    if is_raw(path) {
         return raw_preview(path);
+    }
+    match ext.as_str() {
+        "jxl" => return jxl(path),
+        "psd" => return psd(path),
+        _ => {}
     }
 
     let reader = ImageReader::open(path)
@@ -143,7 +141,7 @@ fn jpeg(path: &Path) -> Option<Image> {
     })
 }
 
-fn still<R: std::io::BufRead + std::io::Seek>(
+pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     mut reader: ImageReader<R>,
     fallback_orientation: Option<Orientation>,
 ) -> Result<Image, Error> {
@@ -401,69 +399,37 @@ fn system_fonts() -> resvg::usvg::fontdb::Database {
     fonts
 }
 
-/// Cameras store a ready-made JPEG inside RAW files. Show the largest one.
-fn raw_preview(path: &Path) -> Result<Image, Error> {
-    let file = File::open(path).map_err(failed)?;
+pub(crate) fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
     let mut data = Vec::new();
-    file.take(MAX_RAW_BYTES)
+    File::open(path)
+        .map_err(failed)?
+        .take(limit)
         .read_to_end(&mut data)
         .map_err(failed)?;
-
-    let Some(start) = largest_jpeg(&data) else {
-        return Err(Error::Unsupported);
-    };
-    let orientation = exif::Reader::new()
-        .read_from_container(&mut Cursor::new(&data))
-        .ok()
-        .and_then(|e| {
-            e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?
-                .value
-                .get_uint(0)
-        })
-        .and_then(|v| Orientation::from_exif(v as u8));
-    let reader = ImageReader::with_format(Cursor::new(&data[start..]), ImageFormat::Jpeg);
-    still(reader, orientation)
+    Ok(data)
 }
 
-/// Offset of the biggest viewable JPEG embedded in `data`.
-fn largest_jpeg(data: &[u8]) -> Option<usize> {
-    let mut best: Option<(u64, usize)> = None;
-    for start in 0..data.len().saturating_sub(3) {
-        if data[start..start + 3] != [0xff, 0xd8, 0xff] {
-            continue;
-        }
-        if let Some(area) = jpeg_area(&data[start..]) {
-            if best.is_none_or(|(a, _)| area > a) {
-                best = Some((area, start));
-            }
-        }
+fn jxl(path: &Path) -> Result<Image, Error> {
+    let file = BufReader::new(File::open(path).map_err(failed)?);
+    let mut decoder = jxl_oxide::integration::JxlDecoder::new(file).map_err(failed)?;
+    let (width, height) = decoder.dimensions();
+    if decoder.total_bytes() > MAX_BYTES || width as u64 * height as u64 * 4 > MAX_BYTES {
+        return Err(failed("too large"));
     }
-    // Anything smaller is only a thumbnail; let the platform try instead.
-    best.filter(|(area, _)| *area >= 640 * 480).map(|(_, s)| s)
+    let icc = decoder.icc_profile().ok().flatten();
+    let picture = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    Ok(finish(picture, icc.as_deref()))
 }
 
-/// Pixel count from a JPEG header. Lossless JPEG, used for sensor data, is skipped.
-fn jpeg_area(data: &[u8]) -> Option<u64> {
-    let mut at = 2;
-    while at + 9 <= data.len() {
-        if data[at] != 0xff {
-            return None;
-        }
-        let marker = data[at + 1];
-        if marker == 0xff {
-            at += 1;
-            continue;
-        }
-        let length = u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize;
-        match marker {
-            0xc0..=0xc2 => {
-                let height = u16::from_be_bytes([data[at + 5], data[at + 6]]) as u64;
-                let width = u16::from_be_bytes([data[at + 7], data[at + 8]]) as u64;
-                return Some(width * height);
-            }
-            0xc3 | 0xd9 | 0xda => return None,
-            _ => at += 2 + length,
-        }
+/// Shows the flattened picture Photoshop saves alongside the layers.
+fn psd(path: &Path) -> Result<Image, Error> {
+    let data = read_capped(path, MAX_BYTES)?;
+    let document = psd::Psd::from_bytes(&data).map_err(failed)?;
+    let (width, height) = (document.width(), document.height());
+    if width as u64 * height as u64 * 4 > MAX_BYTES {
+        return Err(failed("too large"));
     }
-    None
+    let buffer = image::RgbaImage::from_raw(width, height, document.rgba())
+        .ok_or_else(|| failed("unsupported Photoshop layout"))?;
+    Ok(finish(DynamicImage::ImageRgba8(buffer), None))
 }

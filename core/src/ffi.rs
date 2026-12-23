@@ -116,6 +116,63 @@ pub unsafe extern "C" fn ps_loader_load(
     image
 }
 
+/// A cached small picture, `max` pixels on its long side. Status as for load.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_thumbnail(
+    loader: *const Loader,
+    path: *const c_char,
+    max: u32,
+    status: *mut i32,
+) -> *mut PsImage {
+    let (code, image) = match (loader.as_ref(), to_path(path)) {
+        (Some(loader), Some(path)) => match loader.thumbnail(path, max) {
+            Ok(image) => (0, Box::into_raw(Box::new(PsImage(image)))),
+            Err(Error::Unsupported) => (1, ptr::null_mut()),
+            Err(Error::Failed(_)) => (2, ptr::null_mut()),
+        },
+        _ => (2, ptr::null_mut()),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    image
+}
+
+/// The preview stored in the file, or null.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_preview(
+    loader: *const Loader,
+    path: *const c_char,
+) -> *mut PsImage {
+    match (loader.as_ref(), to_path(path)) {
+        (Some(loader), Some(path)) => loader.preview(path).map_or(ptr::null_mut(), |image| {
+            Box::into_raw(Box::new(PsImage(Arc::new(image))))
+        }),
+        _ => ptr::null_mut(),
+    }
+}
+
+/// File details as lines of "label<TAB>value". Free with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_info(path: *const c_char) -> *mut c_char {
+    let Some(path) = to_path(path) else {
+        return ptr::null_mut();
+    };
+    let rows = std::panic::catch_unwind(|| crate::info(path)).unwrap_or_default();
+    let text: String = rows
+        .iter()
+        .map(|(label, value)| format!("{label}\t{}\n", value.replace('\0', "")))
+        .collect();
+    CString::new(text).map_or(ptr::null_mut(), CString::into_raw)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_string_free(text: *mut c_char) {
+    if !text.is_null() {
+        drop(CString::from_raw(text));
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ps_loader_prefetch(
     loader: *const Loader,

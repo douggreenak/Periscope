@@ -1,0 +1,228 @@
+//! Ready-made small pictures: the previews cameras hide inside files, used for
+//! RAW display, thumbnails and something to show while a large file decodes.
+
+use std::io::Cursor;
+use std::path::Path;
+
+use image::metadata::Orientation;
+use image::{ImageFormat, ImageReader, RgbaImage};
+
+use crate::decode::{decode, failed, read_capped, still, Error, Frame, Image};
+use crate::folder::{extension, kind_of, MediaKind};
+
+/// Files larger than this are not scanned.
+const MAX_SCAN_BYTES: u64 = 256 * 1024 * 1024;
+
+pub(crate) const RAW_EXTENSIONS: &[&str] = &[
+    "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
+    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+];
+
+pub(crate) fn is_raw(path: &Path) -> bool {
+    RAW_EXTENSIONS.contains(&extension(path).as_str())
+}
+
+#[derive(Clone, Copy)]
+struct Jpeg {
+    start: usize,
+    width: u32,
+    height: u32,
+}
+
+impl Jpeg {
+    fn long(self) -> u32 {
+        self.width.max(self.height)
+    }
+
+    fn area(self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
+    /// Whether it is the same picture shape, not a padded thumbnail or a mask.
+    fn shaped_like(self, other: Jpeg) -> bool {
+        let a = self.width as f64 / self.height.max(1) as f64;
+        let b = other.width as f64 / other.height.max(1) as f64;
+        (a / b - 1.0).abs() < 0.02
+    }
+}
+
+struct Container {
+    data: Vec<u8>,
+    /// Every viewable JPEG stored in the file, including the file itself.
+    jpegs: Vec<Jpeg>,
+}
+
+impl Container {
+    fn read(path: &Path) -> Result<Container, Error> {
+        let mut data = read_capped(path, MAX_SCAN_BYTES)?;
+        // Minolta and Epson spoil the first byte of their previews.
+        if matches!(extension(path).as_str(), "mrw" | "erf") {
+            for i in 0..data.len().saturating_sub(3) {
+                if data[i + 1] == 0xd8 && data[i + 2] == 0xff && is_first_marker(data[i + 3]) {
+                    data[i] = 0xff;
+                }
+            }
+        }
+        let jpegs = jpeg_starts(&data)
+            .filter_map(|start| {
+                let (width, height) = jpeg_size(&data[start..])?;
+                Some(Jpeg {
+                    start,
+                    width,
+                    height,
+                })
+            })
+            .collect();
+        Ok(Container { data, jpegs })
+    }
+
+    fn open(&self, jpeg: Jpeg, orientation: Option<Orientation>) -> Result<Image, Error> {
+        let reader =
+            ImageReader::with_format(Cursor::new(&self.data[jpeg.start..]), ImageFormat::Jpeg);
+        still(reader, orientation)
+    }
+}
+
+/// Offsets that look like the start of a JPEG.
+pub(crate) fn jpeg_starts(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    memchr::memmem::find_iter(data, &[0xff, 0xd8, 0xff])
+        .filter(|&at| data.get(at + 3).is_some_and(|&b| is_first_marker(b)))
+}
+
+fn is_first_marker(byte: u8) -> bool {
+    // Quantisation or Huffman table, frame header, APPn or comment.
+    matches!(byte, 0xc0 | 0xc4 | 0xdb | 0xe0..=0xef | 0xfe)
+}
+
+/// Size from a JPEG header. Lossless JPEG, used for sensor data, is skipped.
+fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    while at + 9 <= data.len() {
+        if data[at] != 0xff {
+            return None;
+        }
+        let marker = data[at + 1];
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        let length = u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize;
+        match marker {
+            0xc0..=0xc2 => {
+                let height = u16::from_be_bytes([data[at + 5], data[at + 6]]) as u32;
+                let width = u16::from_be_bytes([data[at + 7], data[at + 8]]) as u32;
+                return (width > 0 && height > 0).then_some((width, height));
+            }
+            0xc3 | 0xd9 | 0xda => return None,
+            _ => at += 2 + length,
+        }
+    }
+    None
+}
+
+/// The orientation a RAW file records for the whole shot.
+fn container_orientation(data: &[u8]) -> Option<Orientation> {
+    let tags = crate::info::exif_blocks(data);
+    let value = tags.iter().find_map(|e| {
+        e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?
+            .value
+            .get_uint(0)
+    })?;
+    Orientation::from_exif(value as u8)
+}
+
+/// Cameras store a ready-made JPEG inside RAW files. Show the largest one.
+pub(crate) fn raw_preview(path: &Path) -> Result<Image, Error> {
+    let file = Container::read(path)?;
+    let best = file.jpegs.iter().copied().max_by_key(|j| j.area());
+    // Anything smaller is only a thumbnail; let the platform try instead.
+    match best.filter(|j| j.area() >= 640 * 400) {
+        Some(jpeg) => file.open(jpeg, container_orientation(&file.data)),
+        None => Err(Error::Unsupported),
+    }
+}
+
+/// A screen-sized preview that is much quicker to decode than the file itself.
+/// `None` if the file holds none, which is true of most non-camera files.
+pub fn embedded_preview(path: &Path) -> Option<Image> {
+    let raw = is_raw(path);
+    if !raw && !matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
+        return None;
+    }
+    let file = Container::read(path).ok()?;
+    let main = if raw {
+        file.jpegs.iter().copied().max_by_key(|j| j.area())?
+    } else {
+        *file.jpegs.first().filter(|j| j.start == 0)?
+    };
+    let preview = file
+        .jpegs
+        .iter()
+        .copied()
+        .filter(|j| j.start != main.start && j.long() >= 1000 && j.shaped_like(main))
+        .filter(|j| j.area() * 2 < main.area())
+        .min_by_key(|j| j.area())?;
+    let orientation = container_orientation(&file.data);
+    file.open(preview, orientation).ok()
+}
+
+/// A picture no larger than `max` on its long side.
+pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
+    if kind_of(path) == Some(MediaKind::Video) {
+        return Err(Error::Unsupported);
+    }
+    let max = max.clamp(16, 2048);
+    let raw = is_raw(path);
+    let jpeg_name = matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif");
+    if raw || jpeg_name {
+        let file = Container::read(path)?;
+        let largest = file.jpegs.iter().copied().max_by_key(|j| j.area());
+        let main = if raw {
+            largest
+        } else {
+            file.jpegs.first().copied().filter(|j| j.start == 0)
+        };
+        if let Some(main) = main {
+            let small = file
+                .jpegs
+                .iter()
+                .copied()
+                .filter(|j| j.start != main.start && j.long() >= max && j.shaped_like(main))
+                .min_by_key(|j| j.area())
+                // A RAW file has no other picture to fall back on.
+                .or_else(|| largest.filter(|j| raw && j.long() >= 160));
+            if let Some(small) = small {
+                if let Ok(picture) = file.open(small, container_orientation(&file.data)) {
+                    return shrink(picture, max);
+                }
+            }
+        }
+    }
+    // Decoder bugs must show as a broken thumbnail, not take the app down.
+    let picture = std::panic::catch_unwind(|| decode(path))
+        .unwrap_or_else(|_| Err(failed("the decoder crashed")))?;
+    shrink(picture, max)
+}
+
+/// Keeps the first frame, scaled down to fit `max`.
+fn shrink(mut picture: Image, max: u32) -> Result<Image, Error> {
+    let frame = picture.frames.swap_remove(0);
+    let long = picture.width.max(picture.height);
+    let (mut width, mut height, mut pixels) = (picture.width, picture.height, frame.pixels);
+    if long > max {
+        let scale = |side: u32| ((side as u64 * max as u64 / long as u64) as u32).max(1);
+        let full = RgbaImage::from_raw(width, height, pixels)
+            .ok_or_else(|| failed("inconsistent picture size"))?;
+        let small = image::imageops::thumbnail(&full, scale(width), scale(height));
+        (width, height) = small.dimensions();
+        pixels = small.into_raw();
+    }
+    Ok(Image {
+        width,
+        height,
+        frames: vec![Frame {
+            pixels,
+            delay_ms: 0,
+        }],
+    })
+}

@@ -27,6 +27,16 @@ void ps_loader_free(PsLoader *loader);
 PsImage *ps_loader_load(const PsLoader *loader, const char *path, int32_t *status);
 void ps_loader_prefetch(const PsLoader *loader, const char *const *paths, size_t count);
 
+/* A cached small picture, `max` pixels on its long side. Status as for load. */
+PsImage *ps_loader_thumbnail(const PsLoader *loader, const char *path, uint32_t max,
+                             int32_t *status);
+/* The camera's own preview, to show while the full file decodes. May be NULL. */
+PsImage *ps_loader_preview(const PsLoader *loader, const char *path);
+
+/* File details as lines of "label<TAB>value". Free with ps_string_free. */
+char *ps_info(const char *path);
+void ps_string_free(char *text);
+
 uint32_t ps_image_width(const PsImage *image);
 uint32_t ps_image_height(const PsImage *image);
 size_t ps_image_frame_count(const PsImage *image);
