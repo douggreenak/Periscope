@@ -1,5 +1,7 @@
 # Name ideas
 
+**Chosen: Periscope** (2026-12-23). The lists below are the earlier brainstorming.
+
 Checked with one quick web search each on 2026-12-23 where noted. This is **not** a trademark,
 domain or package-name check; do that before committing to a name.
 

@@ -1,4 +1,4 @@
-# PhotoViewer (working title)
+# Periscope
 
 A very fast photo and video viewer with a native interface on Linux, macOS and Windows.
 
