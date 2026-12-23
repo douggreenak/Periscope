@@ -18,7 +18,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
 
     init(loader: Loader) {
         self.loader = loader
-        super.init(frame: .zero)
+        super.init(frame: NSRect(x: 0, y: 0, width: 1100, height: Self.height))
         let layout = NSCollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
         layout.itemSize = NSSize(width: 96, height: 66)
@@ -30,6 +30,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         grid.isSelectable = true
         grid.backgroundColors = [.clear]
         grid.register(Cell.self, forItemWithIdentifier: Cell.id)
+        grid.frame = bounds
         documentView = grid
         hasHorizontalScroller = true
         autohidesScrollers = true
