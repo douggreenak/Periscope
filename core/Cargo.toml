@@ -12,7 +12,6 @@ jxl-oxide = { version = "0.12.6", features = ["image"] }
 kamadak-exif = "0.6.2"
 memchr = "2.8.4"
 moxcms = "0.9.3"
-psd = "0.3.5"
 resvg = "0.51.0"
 zune-core = "0.5"
 zune-jpeg = "0.5"

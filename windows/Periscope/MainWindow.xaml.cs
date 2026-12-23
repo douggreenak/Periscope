@@ -3,6 +3,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -10,6 +11,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;
+using Windows.Storage.FileProperties;
 using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI.Core;
@@ -28,6 +30,12 @@ public sealed partial class MainWindow : Window
     private Picture? picture;
     private WriteableBitmap? bitmap;
     private int frame;
+    /// <summary>The picture on screen stands in for a larger one.</summary>
+    private bool isPreview;
+    /// <summary>Which change of picture the full version has arrived for.</summary>
+    private int sharp;
+    private readonly SemaphoreSlim thumbnailSlots = new(2);
+    private readonly Dictionary<string, ImageSource> thumbnails = new();
     private int turns;
     private Windows.Foundation.Point? dragFrom;
 
@@ -64,6 +72,15 @@ public sealed partial class MainWindow : Window
         OpenButton.Click += (_, _) => ChooseFile();
         PreviousButton.Click += (_, _) => Go(index - 1);
         NextButton.Click += (_, _) => Go(index + 1);
+        StripButton.Click += (_, _) => ToggleStrip();
+        DetailsButton.Click += (_, _) => ToggleDetails();
+        Strip.ItemClick += (_, e) => Go(files.IndexOf((string)e.ClickedItem));
+        Strip.ContainerContentChanging += (sender, e) =>
+        {
+            if (e.InRecycleQueue) return;
+            var image = (Image)((Grid)e.ItemContainer.ContentTemplateRoot).Children[1];
+            _ = LoadThumbnail(image, (string)e.Item);
+        };
         RotateButton.Click += (_, _) => Rotate(1);
         DeleteButton.Click += (_, _) => Trash();
         FitButton.Click += (_, _) => Fit();
@@ -152,6 +169,8 @@ public sealed partial class MainWindow : Window
             case VirtualKey.Escape when AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen:
                 ToggleFullScreen(); break;
             case VirtualKey.Delete: Trash(); break;
+            case VirtualKey.T: ToggleStrip(); break;
+            case VirtualKey.I: ToggleDetails(); break;
             default: handled = false; break;
         }
         e.Handled = handled;
@@ -167,6 +186,7 @@ public sealed partial class MainWindow : Window
         files.Clear();
         files.AddRange(folder.Files);
         index = folder.Index;
+        Strip.ItemsSource = files.ToList();
         Show();
     }
 
@@ -202,6 +222,7 @@ public sealed partial class MainWindow : Window
         {
             Title = TitleText.Text = "Periscope";
             CountText.Text = "";
+            DetailRows.Children.Clear();
             ShowMessage("No pictures left in this folder.");
             return;
         }
@@ -210,6 +231,13 @@ public sealed partial class MainWindow : Window
         Title = $"{name} - Periscope";
         CountText.Text = $"{index + 1} of {files.Count}";
         Prefetch();
+        Strip.SelectedIndex = index;
+        Strip.ScrollIntoView(file, ScrollIntoViewAlignment.Default);
+        // Once the row is laid out, bring the current thumbnail to the middle.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            (Strip.ContainerFromIndex(index) as ListViewItem)?.StartBringIntoView(
+                new BringIntoViewOptions { HorizontalAlignmentRatio = 0.5, AnimationDesired = false }));
+        ShowDetails();
 
         if (Native.KindOf(file) == Kind.Video)
         {
@@ -220,10 +248,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!loader.IsCached(file)) ShowPreview(file, wanted);
+
         try
         {
             var loaded = await loader.LoadAsync(file);
             if (wanted != generation) return;
+            sharp = wanted;
+            isPreview = false;
             picture = loaded;
             frame = 0;
             turns = 0;
@@ -247,6 +279,102 @@ public sealed partial class MainWindow : Window
             if (wanted != generation) return;
             picture = null;
             ShowMessage(e is InvalidDataException ? e.Message : "This file could not be shown.");
+        }
+    }
+
+    private async void ShowPreview(string file, int wanted)
+    {
+        var preview = await loader.PreviewAsync(file);
+        if (preview == null || wanted != generation || sharp == wanted) return;
+        isPreview = true;
+        picture = preview;
+        frame = 0;
+        turns = 0;
+        ShowOnly(Scroller);
+        Draw();
+        Fit();
+    }
+
+    private async Task LoadThumbnail(Image image, string file)
+    {
+        image.Tag = file;
+        if (thumbnails.TryGetValue(file, out var known))
+        {
+            image.Source = known;
+            return;
+        }
+        image.Source = null;
+        await thumbnailSlots.WaitAsync();
+        try
+        {
+            // The cell may have been reused while this waited its turn.
+            if (!Equals(image.Tag, file)) return;
+            ImageSource? source = null;
+            var small = Native.KindOf(file) == Kind.Video ? null : await loader.ThumbnailAsync(file, 192);
+            if (small != null)
+            {
+                var target = new WriteableBitmap(small.Width, small.Height);
+                small.Frames[0].Pixels.CopyTo(target.PixelBuffer);
+                source = target;
+            }
+            else
+            {
+                // Explorer's thumbnails cover videos and formats the core lacks.
+                var storage = await StorageFile.GetFileFromPathAsync(file);
+                using var stream = await storage.GetThumbnailAsync(ThumbnailMode.SingleItem, 192);
+                if (stream != null)
+                {
+                    var target = new BitmapImage();
+                    await target.SetSourceAsync(stream);
+                    source = target;
+                }
+            }
+            if (source == null) return;
+            if (thumbnails.Count > 600) thumbnails.Clear();
+            thumbnails[file] = source;
+            if (Equals(image.Tag, file)) image.Source = source;
+        }
+        catch (Exception)
+        {
+            // A file that cannot be thumbnailed keeps the placeholder icon.
+        }
+        finally { thumbnailSlots.Release(); }
+    }
+
+    private void ToggleStrip() =>
+        Strip.Visibility = Strip.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+
+    private void ToggleDetails()
+    {
+        var show = Details.Visibility != Visibility.Visible;
+        Details.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        // The panel sits beside the picture, not over it.
+        Stage.Margin = new Thickness(0, 0, show ? Details.Width : 0, 0);
+        ShowDetails();
+    }
+
+    private async void ShowDetails()
+    {
+        if (Details.Visibility != Visibility.Visible || CurrentFile is not { } file) return;
+        var wanted = generation;
+        var rows = await Task.Run(() => Native.Info(file));
+        if (wanted != generation) return;
+        DetailRows.Children.Clear();
+        foreach (var (label, value) in rows)
+        {
+            DetailRows.Children.Add(new TextBlock
+            {
+                Text = label,
+                Opacity = 0.6,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            });
+            DetailRows.Children.Add(new TextBlock
+            {
+                Text = value,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Margin = new Thickness(0, 0, 0, 10),
+            });
         }
     }
 
@@ -325,7 +453,8 @@ public sealed partial class MainWindow : Window
             return;
         }
         // Small pictures stay at their real size.
-        var scale = Math.Min(Math.Min(width / bitmap.PixelWidth, height / bitmap.PixelHeight), 1 / Density);
+        var scale = Math.Min(width / bitmap.PixelWidth, height / bitmap.PixelHeight);
+        if (!isPreview) scale = Math.Min(scale, 1 / Density);
         Photo.Width = bitmap.PixelWidth * scale;
         Photo.Height = bitmap.PixelHeight * scale;
         Surface.Width = width;
@@ -354,6 +483,8 @@ public sealed partial class MainWindow : Window
     {
         var full = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
         AppWindow.SetPresenter(full ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
+        if (full) Strip.Visibility = Visibility.Collapsed;
+        else Strip.Visibility = Visibility.Visible;
         TitleBar.Visibility = Bar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -371,6 +502,7 @@ public sealed partial class MainWindow : Window
         player.Source = null;
         if (!Shell.Recycle(Handle, file)) return;
         files.RemoveAt(index);
+        Strip.ItemsSource = files.ToList();
         index = Math.Min(index, files.Count - 1);
         Show();
     }

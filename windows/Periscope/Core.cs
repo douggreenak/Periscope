@@ -34,6 +34,27 @@ internal static unsafe class Native
     [DllImport(Dll)] public static extern uint ps_image_delay_ms(IntPtr image, nuint frame);
     [DllImport(Dll)] public static extern void ps_image_free(IntPtr image);
 
+    [DllImport(Dll)] public static extern int ps_loader_is_cached(IntPtr loader, [MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern IntPtr ps_loader_preview(IntPtr loader, [MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern IntPtr ps_loader_thumbnail(IntPtr loader, [MarshalAs(Utf8)] string path, uint max, out int status);
+    [DllImport(Dll)] public static extern IntPtr ps_info([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern void ps_string_free(IntPtr text);
+
+    /// <summary>File details as label and value pairs.</summary>
+    public static List<(string Label, string Value)> Info(string path)
+    {
+        var rows = new List<(string, string)>();
+        var text = ps_info(path);
+        if (text == IntPtr.Zero) return rows;
+        foreach (var line in Marshal.PtrToStringUTF8(text)!.Split('\n'))
+        {
+            var parts = line.Split('\t', 2);
+            if (parts.Length == 2) rows.Add((parts[0], parts[1]));
+        }
+        ps_string_free(text);
+        return rows;
+    }
+
     public static Kind KindOf(string path) => (Kind)ps_kind(path);
 
     public static (List<string> Files, int Index)? OpenFolder(string path)
@@ -78,10 +99,31 @@ public sealed class Loader
         throw new InvalidDataException("This file could not be read.");
     }
 
+    public bool IsCached(string path) => Native.ps_loader_is_cached(handle, path) != 0;
+
+    /// <summary>The camera's own preview, if the file has one.</summary>
+    public Task<Picture?> PreviewAsync(string path) => Task.Run(() =>
+    {
+        var image = Native.ps_loader_preview(handle, path);
+        return image == IntPtr.Zero ? null : Take(image);
+    });
+
+    /// <summary>A small picture from the core, or null if it cannot make one.</summary>
+    public Task<Picture?> ThumbnailAsync(string path, int size) => Task.Run(() =>
+    {
+        var image = Native.ps_loader_thumbnail(handle, path, (uint)size, out _);
+        return image == IntPtr.Zero ? null : Take(image);
+    });
+
     private (Picture?, int) FromCore(string path)
     {
         var image = Native.ps_loader_load(handle, path, out var status);
-        if (image == IntPtr.Zero) return (null, status);
+        return image == IntPtr.Zero ? (null, status) : (Take(image), 0);
+    }
+
+    /// <summary>Copies a picture out of the core and frees the core's one.</summary>
+    private static Picture Take(IntPtr image)
+    {
         try
         {
             var width = (int)Native.ps_image_width(image);
@@ -93,7 +135,7 @@ public sealed class Loader
                 Marshal.Copy(Native.ps_image_pixels(image, i), pixels, 0, pixels.Length);
                 frames.Add(new Frame(pixels, (int)Native.ps_image_delay_ms(image, i)));
             }
-            return (new Picture(width, height, frames), 0);
+            return new Picture(width, height, frames);
         }
         finally { Native.ps_image_free(image); }
     }

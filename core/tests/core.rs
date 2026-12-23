@@ -231,3 +231,39 @@ fn photoshop_and_jpeg_xl_files_are_read_by_the_core() {
     std::fs::write(&broken, b"not a jpeg xl file").unwrap();
     assert!(matches!(decode(&broken), Err(Error::Failed(_))));
 }
+
+#[test]
+fn packed_photoshop_files_skip_their_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    // 4x2 grey, run-length coded, with a layer section full of nonsense.
+    let mut psd = b"8BPS".to_vec();
+    psd.extend([
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 4, 0, 8, 0, 1,
+    ]);
+    psd.extend([0; 8]);
+    psd.extend([0, 0, 0, 3, 0xde, 0xad, 0xbf]);
+    psd.extend([0, 1, 0, 2, 0, 5]);
+    psd.extend([0xfd, 7]); // four sevens
+    psd.extend([3, 1, 2, 3, 4]); // four literals
+    let path = dir.path().join("a.psd");
+    std::fs::write(&path, &psd).unwrap();
+    let picture = decode(&path).unwrap();
+    let grey: Vec<u8> = picture.frames[0].pixels.chunks(4).map(|p| p[0]).collect();
+    assert_eq!(grey, [7, 7, 7, 7, 1, 2, 3, 4]);
+
+    // A cut-off file is refused, not read past its end.
+    std::fs::write(&path, &psd[..psd.len() - 3]).unwrap();
+    assert!(decode(&path).is_err());
+}
+
+#[test]
+fn an_animation_claiming_a_huge_canvas_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    // A GIF header for a 65535 x 65535 screen with one tiny frame.
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend([0xff, 0xff, 0xff, 0xff, 0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+    gif.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3b]);
+    let path = dir.path().join("huge.gif");
+    std::fs::write(&path, gif).unwrap();
+    assert!(matches!(decode(&path), Err(Error::Failed(_))));
+}

@@ -6,6 +6,7 @@ mod folder;
 mod info;
 mod loader;
 mod preview;
+mod psd;
 
 pub use decode::{decode, Error, Frame, Image};
 pub use folder::{kind_of, natural_cmp, Folder, MediaKind};

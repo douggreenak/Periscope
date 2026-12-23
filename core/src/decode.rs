@@ -13,6 +13,7 @@ use crate::preview::{is_raw, raw_preview};
 /// Largest single picture, and largest total for all frames of an animation.
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ANIMATION_BYTES: usize = 512 * 1024 * 1024;
+const MAX_FRAME_BYTES: u64 = 256 * 1024 * 1024;
 #[derive(Debug)]
 pub enum Error {
     /// The core has no decoder; the platform's own decoder should try.
@@ -248,10 +249,27 @@ fn premultiply(pixels: &mut [u8]) {
 
 fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
     let open = || File::open(path).map(BufReader::new).map_err(failed);
+    // Every frame is composed on a canvas of the full size, which a damaged
+    // header can claim to be billions of pixels. Refuse before allocating.
+    let fits = |(width, height): (u32, u32)| {
+        if width as u64 * height as u64 * 4 > MAX_FRAME_BYTES {
+            Err(failed("the animation is too large"))
+        } else {
+            Ok(())
+        }
+    };
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_ANIMATION_BYTES as u64);
     let frames = match format {
-        ImageFormat::Gif => GifDecoder::new(open()?).map_err(failed)?.into_frames(),
+        ImageFormat::Gif => {
+            let mut gif = GifDecoder::new(open()?).map_err(failed)?;
+            fits(gif.dimensions())?;
+            gif.set_limits(limits).map_err(failed)?;
+            gif.into_frames()
+        }
         ImageFormat::Png => {
-            let png = PngDecoder::new(open()?).map_err(failed)?;
+            let png = PngDecoder::with_limits(open()?, limits).map_err(failed)?;
+            fits(png.dimensions())?;
             if !png.is_apng().map_err(failed)? {
                 return Ok(None);
             }
@@ -262,6 +280,7 @@ fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
             if !webp.has_animation() {
                 return Ok(None);
             }
+            fits(webp.dimensions())?;
             webp.into_frames()
         }
         _ => return Ok(None),
@@ -421,15 +440,9 @@ fn jxl(path: &Path) -> Result<Image, Error> {
     Ok(finish(picture, icc.as_deref()))
 }
 
-/// Shows the flattened picture Photoshop saves alongside the layers.
 fn psd(path: &Path) -> Result<Image, Error> {
     let data = read_capped(path, MAX_BYTES)?;
-    let document = psd::Psd::from_bytes(&data).map_err(failed)?;
-    let (width, height) = (document.width(), document.height());
-    if width as u64 * height as u64 * 4 > MAX_BYTES {
-        return Err(failed("too large"));
-    }
-    let buffer = image::RgbaImage::from_raw(width, height, document.rgba())
-        .ok_or_else(|| failed("unsupported Photoshop layout"))?;
-    Ok(finish(DynamicImage::ImageRgba8(buffer), None))
+    // Unusual colour modes are left to the system's decoders.
+    let (picture, icc) = crate::psd::read(&data).ok_or(Error::Unsupported)?;
+    Ok(finish(picture, icc.as_deref()))
 }

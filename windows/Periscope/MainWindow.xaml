@@ -8,6 +8,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <Grid x:Name="TitleBar" Height="32" Padding="12,0,0,0">
@@ -27,6 +28,8 @@
             <AppBarButton x:Name="RotateButton" Icon="Rotate" Label="Rotate" ToolTipService.ToolTip="Rotate (R)" />
             <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Delete" ToolTipService.ToolTip="Move to Recycle Bin (Del)" />
             <CommandBar.SecondaryCommands>
+                <AppBarButton x:Name="StripButton" Label="Thumbnails (T)" />
+                <AppBarButton x:Name="DetailsButton" Label="Details (I)" />
                 <AppBarButton x:Name="FitButton" Label="Fit to window" />
                 <AppBarButton x:Name="ActualButton" Label="Actual size" />
                 <AppBarButton x:Name="FullScreenButton" Label="Full screen" />
@@ -35,7 +38,36 @@
             </CommandBar.SecondaryCommands>
         </CommandBar>
 
-        <Grid Grid.Row="2">
+        <ListView x:Name="Strip" Grid.Row="3" Height="96" SelectionMode="Single" IsItemClickEnabled="True"
+                  IsTabStop="False" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                  ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollMode="Disabled">
+            <ListView.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ItemsStackPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </ListView.ItemsPanel>
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="Padding" Value="4" />
+                    <Setter Property="MinWidth" Value="0" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <Grid Width="96" Height="72">
+                        <FontIcon Glyph="&#xE91B;" FontSize="28" Opacity="0.5" />
+                        <Image Stretch="Uniform" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <ScrollViewer x:Name="Details" Grid.Row="2" HorizontalAlignment="Right" Width="260"
+                      Visibility="Collapsed" IsTabStop="False">
+            <StackPanel x:Name="DetailRows" Padding="14" />
+        </ScrollViewer>
+
+        <Grid x:Name="Stage" Grid.Row="2">
             <ScrollViewer x:Name="Scroller" ZoomMode="Enabled" MinZoomFactor="1" MaxZoomFactor="10"
                           HorizontalScrollMode="Auto" VerticalScrollMode="Auto" IsTabStop="False"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
