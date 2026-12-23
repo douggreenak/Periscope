@@ -2,6 +2,7 @@
 name = "periscope-core"
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
@@ -12,6 +13,9 @@ jxl-oxide = { version = "0.12.6", features = ["image"] }
 kamadak-exif = "0.6.2"
 memchr = "2.8.4"
 moxcms = "0.9.3"
+# The 0.8.0 release allocates whatever size a damaged file claims, which aborts
+# the app. Return to a release once one includes the fix.
+rawler = { git = "https://github.com/dnglab/dnglab", rev = "f8be5298db0e481df0207c52df33fc82cfb43962" }
 resvg = "0.51.0"
 zune-core = "0.5"
 zune-jpeg = "0.5"

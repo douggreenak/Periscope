@@ -7,7 +7,8 @@ use std::path::Path;
 use image::metadata::Orientation;
 use image::{ImageFormat, ImageReader, RgbaImage};
 
-use crate::decode::{decode, failed, read_capped, still, Error, Frame, Image};
+use crate::decode::{decode, failed, finish, read_capped, still, Error, Frame, Image};
+use crate::develop::develop;
 use crate::folder::{extension, kind_of, MediaKind};
 
 /// Files larger than this are not scanned.
@@ -131,14 +132,27 @@ fn container_orientation(data: &[u8]) -> Option<Orientation> {
     Orientation::from_exif(value as u8)
 }
 
-/// Cameras store a ready-made JPEG inside RAW files. Show the largest one.
-pub(crate) fn raw_preview(path: &Path) -> Result<Image, Error> {
+/// Camera previews with a shorter long side than this are not worth settling for.
+const GOOD_PREVIEW: u32 = 1600;
+
+/// Cameras store a ready-made JPEG inside RAW files. Show the largest one, or
+/// develop the sensor data if there is none or it is small.
+pub(crate) fn raw(path: &Path) -> Result<Image, Error> {
     let file = Container::read(path)?;
-    let best = file.jpegs.iter().copied().max_by_key(|j| j.area());
-    // Anything smaller is only a thumbnail; let the platform try instead.
-    match best.filter(|j| j.area() >= 640 * 400) {
-        Some(jpeg) => file.open(jpeg, container_orientation(&file.data)),
-        None => Err(Error::Unsupported),
+    // Anything smaller is only a thumbnail.
+    let preview = file
+        .jpegs
+        .iter()
+        .copied()
+        .max_by_key(|j| j.area())
+        .filter(|j| j.area() >= 640 * 400);
+    let open = |jpeg| file.open(jpeg, container_orientation(&file.data));
+    match preview {
+        Some(jpeg) if jpeg.long() >= GOOD_PREVIEW => open(jpeg),
+        _ => match develop(path, &file.data) {
+            Some(picture) => Ok(finish(picture, None)),
+            None => preview.map_or(Err(Error::Unsupported), open),
+        },
     }
 }
 
@@ -155,13 +169,17 @@ pub fn embedded_preview(path: &Path) -> Option<Image> {
     } else {
         *file.jpegs.first().filter(|j| j.start == 0)?
     };
-    let preview = file
-        .jpegs
-        .iter()
-        .copied()
-        .filter(|j| j.start != main.start && j.long() >= 1000 && j.shaped_like(main))
-        .filter(|j| j.area() * 2 < main.area())
-        .min_by_key(|j| j.area())?;
+    let preview = if raw && main.long() < GOOD_PREVIEW {
+        // The file will be developed, so even a small preview helps meanwhile.
+        Some(main).filter(|j| j.area() >= 640 * 400)
+    } else {
+        file.jpegs
+            .iter()
+            .copied()
+            .filter(|j| j.start != main.start && j.long() >= 1000 && j.shaped_like(main))
+            .filter(|j| j.area() * 2 < main.area())
+            .min_by_key(|j| j.area())
+    }?;
     let orientation = container_orientation(&file.data);
     file.open(preview, orientation).ok()
 }

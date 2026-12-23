@@ -34,7 +34,8 @@ keeping them updated are part of the plan.
   libmpv. It was the shortest route to working video. The gap is MKV and WebM on macOS;
   libmpv remains the way to close it.
 - **HEIC and AVIF** go to the system's decoders. **JPEG XL and PSD** are read by the core.
-- **RAW** shows the camera's embedded preview. Full RAW development (LibRaw) is still to do.
+- **RAW** shows the camera's embedded preview, and is developed with rawler (not LibRaw) when
+  that preview is small or missing. Developing on demand for any RAW file is still to do.
 
 ## Format support
 
@@ -93,7 +94,7 @@ so no milestone is complete yet.
 - [x] Repository layout, CI on Linux, macOS and Windows
 - [ ] libmpv embedded in a bare window on all three platforms
 - [ ] Decode-and-display timing on all three toolkits
-- [ ] Choose a licence
+- [x] Choose a licence: GPL-3.0-or-later
 
 **Exit:** video plays on all three, and the speed targets look reachable or are revised.
 
@@ -108,7 +109,7 @@ so no milestone is complete yet.
 
 ### M2: All the image formats
 - [ ] AVIF, JPEG XL, HEIC, TIFF, SVG, PSD, EXR, HDR
-- [ ] RAW with preview first, full decode on demand
+- [ ] RAW with preview first (done), full decode on demand (only when the preview is poor)
 - [x] Animation
 - [ ] Sample-file test collection and decoder fuzzing (random-damage stress example exists)
 
@@ -161,5 +162,6 @@ HDR display output, side-by-side compare, rating and culling, simple edits, slid
 | libmpv's embedding API draws with OpenGL or in software; macOS has deprecated OpenGL and WinUI 3 is built on Direct3D | Native video APIs are in use; revisit for MKV and WebM on macOS |
 | WinUI 3 start-up cost may miss the cold-start target | Measure in M0; consider a lighter Win32 window |
 | HEVC (HEIC, H.265) carries patent licensing concerns | Prefer operating system decoders where they exist; review before release |
-| Licences of LibRaw, libheif, FFmpeg and mpv limit how the app can be distributed | Settle the licence in M0; track every dependency |
+| Licences of libheif, FFmpeg and mpv add conditions to distribution | GPL-3.0-or-later is compatible; track every dependency. The bundled Windows App SDK is not GPL: add a linking exception before others redistribute Windows builds |
+| A damaged RAW file can make the developing library ask for too much memory, which ends the app | Sizes are checked first and only TIFF-style files are developed; decoding in a separate process would close it fully |
 | Three front ends triple the UI work | Keep logic in the core; finish Linux first |

@@ -267,3 +267,16 @@ fn an_animation_claiming_a_huge_canvas_is_refused() {
     std::fs::write(&path, gif).unwrap();
     assert!(matches!(decode(&path), Err(Error::Failed(_))));
 }
+
+#[test]
+fn a_raw_file_claiming_an_impossible_size_is_not_developed() {
+    let dir = tempfile::tempdir().unwrap();
+    // A TIFF directory saying the picture is four billion pixels wide.
+    let mut tiff = b"II*\0\x08\0\0\0\x02\0".to_vec();
+    tiff.extend([0x00, 0x01, 4, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    tiff.extend([0x01, 0x01, 4, 0, 1, 0, 0, 0, 0x00, 0x10, 0, 0]);
+    tiff.extend([0; 4]);
+    let path = dir.path().join("huge.nef");
+    std::fs::write(&path, tiff).unwrap();
+    assert!(matches!(decode(&path), Err(Error::Unsupported)));
+}

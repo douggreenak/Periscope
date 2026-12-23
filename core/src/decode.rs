@@ -8,7 +8,7 @@ use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::folder::extension;
-use crate::preview::{is_raw, raw_preview};
+use crate::preview::{is_raw, raw};
 
 /// Largest single picture, and largest total for all frames of an animation.
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
@@ -62,7 +62,7 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
         return svg(path);
     }
     if is_raw(path) {
-        return raw_preview(path);
+        return raw(path);
     }
     match ext.as_str() {
         "jxl" => return jxl(path),
@@ -162,7 +162,7 @@ pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     Ok(finish(picture, icc.as_deref()))
 }
 
-fn finish(picture: DynamicImage, icc: Option<&[u8]>) -> Image {
+pub(crate) fn finish(picture: DynamicImage, icc: Option<&[u8]>) -> Image {
     // Float formats (EXR, Radiance) hold linear light and need the sRGB curve.
     let linear = matches!(
         picture,

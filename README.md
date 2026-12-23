@@ -22,7 +22,7 @@ shared Rust core (`core/`).
 | AVIF | yes | yes | yes |
 | JPEG XL, Photoshop (flattened) | yes | yes | yes |
 | HEIC | yes | yes | needs codecs from the Microsoft Store |
-| Camera RAW (embedded preview) | yes | yes | yes |
+| Camera RAW | yes | yes | yes |
 | MP4 | yes | yes | yes |
 | MKV, WebM | yes | **no** | yes |
 
@@ -30,8 +30,10 @@ shared Rust core (`core/`).
 
 RAW was checked against one public-domain sample from [raw.pixls.us](https://raw.pixls.us)
 for each of 16 formats. ARW, CR2, CR3, DNG, ERF, MRW, NEF, NRW, ORF, PEF, RAF, RW2, RWL,
-SRW and X3F show the camera's preview; for some older cameras that preview is small (as
-little as 640×424). Hasselblad 3FR has no preview to show and does not open in the core.
+SRW and X3F show the camera's preview. When that preview is under 1600 pixels or missing,
+as with the Hasselblad 3FR, Epson ERF and Olympus ORF samples, Periscope develops the
+picture from the sensor data itself. That is slower (about 2 s for 39 MP, 0.3 s for 7 MP on
+the development machine) and plainer than the camera's own rendering.
 
 ## Build
 
@@ -76,4 +78,5 @@ open macos/build/Periscope.app
 
 ## Licence
 
-Not chosen yet. Until there is a licence file, the code is visible but all rights are reserved.
+Periscope is free software under the GNU General Public License, version 3 or later. See
+[LICENSE](LICENSE). RAW developing uses [rawler](https://github.com/dnglab/dnglab) (LGPL-2.1).
