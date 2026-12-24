@@ -6,6 +6,18 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private let loader: Loader
     private let pictureView = PictureView()
     private let strip: Strip
+    private let grid: Strip
+    private var zoom: Int?
+    private var sort = SortOrder(rawValue: UserDefaults.standard.integer(forKey: "sort")) ?? .name
+    private var descending = UserDefaults.standard.bool(forKey: "descending")
+    /// The folder being shown, and the watch on it.
+    private var directory: URL?
+    private var watch: DispatchSourceFileSystemObject?
+    private var rescan: DispatchWorkItem?
+    private var slideshow: Timer?
+    private var muted = false
+    private var repeats = false
+    private var endObserver: NSObjectProtocol?
     private let details = DetailsView()
     private let content = ContentView()
     /// Which change of picture the full-quality version has arrived for.
@@ -24,6 +36,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     init(loader: Loader) {
         self.loader = loader
         strip = Strip(loader: loader)
+        grid = Strip(loader: loader, asGrid: true)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -39,13 +52,21 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         message.textColor = .secondaryLabelColor
         message.font = .systemFont(ofSize: 15)
         playerView.controlsStyle = .floating
-        content.fill = [pictureView, playerView]
+        content.fill = [pictureView, playerView, grid]
         content.strip = strip
         content.details = details
-        for view in [pictureView, playerView, strip, details] as [NSView] {
+        for view in [pictureView, playerView, grid, strip, details] as [NSView] {
             content.addSubview(view)
         }
-        details.isHidden = true
+        UserDefaults.standard.register(defaults: ["thumbnails": true])
+        strip.isHidden = !UserDefaults.standard.bool(forKey: "thumbnails")
+        details.isHidden = !UserDefaults.standard.bool(forKey: "details")
+        grid.isHidden = true
+        grid.onChoose = { [weak self] in self?.leaveGrid($0) }
+        pictureView.onZoom = { [weak self] in
+            self?.zoom = $0
+            self?.updateTitle()
+        }
         strip.onChoose = { [weak self] in self?.go(to: $0) }
         message.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(message)
@@ -66,23 +87,121 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private var current: URL? { files.indices.contains(index) ? files[index] : nil }
+    var current: URL? { files.indices.contains(index) ? files[index] : nil }
 
     func open(_ url: URL) {
-        guard let folder = openFolder(url) else {
+        stopSlideshow()
+        guard let folder = openFolder(url, sort: sort, descending: descending) else {
             showMessage("Cannot open \(url.lastPathComponent).")
             return
         }
         files = folder.files
         index = folder.index
+        var isDirectory: ObjCBool = false
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        follow(isDirectory.boolValue ? url : url.deletingLastPathComponent())
+        setFiles()
+        show()
+        // A folder opens as a grid, a file as that picture.
+        if isDirectory.boolValue && !files.isEmpty { enterGrid() }
+    }
+
+    private func setFiles() {
         strip.setFiles(files)
+        grid.setFiles(files)
+    }
+
+    /// Notices files added to and removed from the folder.
+    private func follow(_ folder: URL) {
+        directory = folder
+        watch?.cancel()
+        watch = nil
+        let descriptor = Darwin.open(folder.path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { [weak self] in
+            // Changes often come in bursts; wait for them to settle.
+            self?.rescan?.cancel()
+            let work = DispatchWorkItem { self?.refresh() }
+            self?.rescan = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+        }
+        source.setCancelHandler { Darwin.close(descriptor) }
+        source.resume()
+        watch = source
+    }
+
+    /// Lists the folder again, staying on `keep` or else the current file.
+    private func refresh(keep: URL? = nil) {
+        guard let directory,
+            let folder = openFolder(directory, sort: sort, descending: descending)
+        else { return }
+        let before = current
+        let wanted = (keep ?? before)?.standardizedFileURL.path
+        let found = folder.files.firstIndex { $0.standardizedFileURL.path == wanted }
+        let changed = folder.files != files
+        files = folder.files
+        // If the current file has gone, stay at its place in the order.
+        index = found ?? min(index, max(files.count - 1, 0))
+        if changed { setFiles() }
+        let inGrid = !grid.isHidden
+        if current != before {
+            show()
+            if inGrid { enterGrid() }
+        } else {
+            strip.select(index)
+            grid.select(index)
+            updateTitle()
+        }
+    }
+
+    private func updateTitle() {
+        guard let url = current else { return }
+        window?.title = url.lastPathComponent
+        var subtitle = "\(index + 1) of \(files.count)"
+        if let zoom, !pictureView.isHidden { subtitle += " · \(zoom)%" }
+        window?.subtitle = subtitle
+    }
+
+    private func enterGrid() {
+        guard !files.isEmpty else { return }
+        stopSlideshow()
+        stopVideo()
+        showOnly(grid)
+        content.needsLayout = true
+        content.layoutSubtreeIfNeeded()
+        grid.select(index)
+        grid.takeFocus()
+        updateTitle()
+    }
+
+    private func leaveGrid(_ chosen: Int) {
+        guard files.indices.contains(chosen) else { return }
+        index = chosen
+        // The last picture viewed must not flash up while this one loads.
+        pictureView.show(nil)
+        showOnly(pictureView)
+        window?.makeFirstResponder(nil)
         show()
     }
 
+    private func stopVideo() {
+        statusObservation = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        playerView.player?.pause()
+        playerView.player = nil
+    }
+
     private func showOnly(_ view: NSView) {
-        for candidate in [pictureView, playerView, message] as [NSView] {
+        for candidate in [pictureView, playerView, message, grid] as [NSView] {
             candidate.isHidden = candidate !== view
         }
+        // The row would only repeat the grid.
+        strip.isHidden =
+            view === grid || slideshow != nil || !UserDefaults.standard.bool(forKey: "thumbnails")
+        content.needsLayout = true
     }
 
     private func showMessage(_ text: String) {
@@ -97,9 +216,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private func show() {
         generation += 1
         let generation = generation
-        statusObservation = nil
-        playerView.player?.pause()
-        playerView.player = nil
+        stopVideo()
+        if !grid.isHidden { showOnly(pictureView) }
 
         guard let url = current else {
             details.show([])
@@ -107,8 +225,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             showMessage("No pictures left in this folder.")
             return
         }
-        window?.title = url.lastPathComponent
-        window?.subtitle = "\(index + 1) of \(files.count)"
+        updateTitle()
         prefetch()
         strip.select(index)
         showDetails()
@@ -125,6 +242,14 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
                 }
             }
             playerView.player = AVPlayer(playerItem: item)
+            playerView.player?.isMuted = muted
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+            ) { [weak self] _ in
+                guard let self, self.repeats else { return }
+                self.playerView.player?.seek(to: .zero)
+                self.playerView.player?.play()
+            }
             showOnly(playerView)
             playerView.player?.play()
             return
@@ -134,7 +259,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             queue.async { [loader] in
                 guard let preview = loader.preview(url) else { return }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.generation == generation, self.sharp != generation
+                    guard let self, self.generation == generation, self.sharp != generation,
+                        self.grid.isHidden
                     else { return }
                     self.showOnly(self.pictureView)
                     self.pictureView.show(preview, preview: true)
@@ -149,8 +275,10 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
                 switch result {
                 case .success(let picture):
                     self.sharp = generation
+                    if !self.grid.isHidden { return }
                     self.showOnly(self.pictureView)
                     self.pictureView.show(picture.frames[0].image)
+                    self.updateTitle()
                     if ProcessInfo.processInfo.environment["PERISCOPE_TIMING"] != nil {
                         let ms = -launched.timeIntervalSinceNow * 1000
                         FileHandle.standardError.write(
@@ -191,13 +319,126 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private func go(to target: Int) {
         guard !files.isEmpty else { return }
         let wrapped = (target % files.count + files.count) % files.count
-        if wrapped != index {
+        if wrapped != index || !grid.isHidden {
             index = wrapped
             show()
         }
     }
 
     // MARK: Actions, shared by the menu, toolbar and keyboard.
+
+    @objc func toggleGrid(_ sender: Any?) {
+        if grid.isHidden {
+            enterGrid()
+        } else {
+            leaveGrid(grid.selected ?? index)
+        }
+    }
+
+    @objc func toggleSlideshow(_ sender: Any?) {
+        if slideshow != nil {
+            stopSlideshow()
+            return
+        }
+        guard files.count > 1 else { return }
+        if !grid.isHidden { leaveGrid(grid.selected ?? index) }
+        if !window!.styleMask.contains(.fullScreen) { window!.toggleFullScreen(nil) }
+        slideshow = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            // A video plays to its end before the show moves on.
+            if let self, (self.playerView.player?.rate ?? 0) == 0 { self.nextItem(nil) }
+        }
+        // Nothing but the pictures.
+        strip.isHidden = true
+        details.isHidden = true
+        content.needsLayout = true
+    }
+
+    private func stopSlideshow() {
+        guard slideshow != nil else { return }
+        slideshow?.invalidate()
+        slideshow = nil
+        strip.isHidden = !grid.isHidden || !UserDefaults.standard.bool(forKey: "thumbnails")
+        details.isHidden = !UserDefaults.standard.bool(forKey: "details")
+        content.needsLayout = true
+        if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }
+    }
+
+    @objc func sortBy(_ sender: NSMenuItem) {
+        sort = SortOrder(rawValue: sender.tag) ?? .name
+        UserDefaults.standard.set(sort.rawValue, forKey: "sort")
+        refresh()
+    }
+
+    @objc func reverseOrder(_ sender: Any?) {
+        descending.toggle()
+        UserDefaults.standard.set(descending, forKey: "descending")
+        refresh()
+    }
+
+    @objc func renameItem(_ sender: Any?) {
+        selectFromGrid()
+        guard let url = current else { return }
+        // Only the name is edited: losing the extension by accident would
+        // leave a file that nothing recognises.
+        let ext = url.pathExtension
+        let field = NSTextField(string: url.deletingPathExtension().lastPathComponent)
+        field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
+        let alert = NSAlert()
+        alert.messageText = "Rename"
+        alert.informativeText = ext.isEmpty ? "" : "The extension .\(ext) is kept."
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window!) { [weak self] response in
+            let name = field.stringValue
+            guard response == .alertFirstButtonReturn, !name.isEmpty, !name.contains("/") else {
+                return
+            }
+            var target = url.deletingLastPathComponent().appendingPathComponent(name)
+            if !ext.isEmpty { target = target.appendingPathExtension(ext) }
+            do {
+                // Refuses to replace another file.
+                try FileManager.default.moveItem(at: url, to: target)
+                self?.refresh(keep: target)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    @objc func showShortcuts(_ sender: Any?) {
+        let alert = NSAlert()
+        alert.messageText = "Keyboard Shortcuts"
+        alert.informativeText = """
+            ← →   Previous, next
+            Home, End   First, last
+            G   Grid of thumbnails
+            + −, mouse wheel   Zoom
+            0, 1   Fit window, actual size
+            R, Shift R   Rotate
+            F   Full screen
+            S   Slideshow
+            T, I   Thumbnails, details
+            Space   Play or pause, or next picture
+            Shift ← →   Skip 5 seconds of video
+            M, L   Mute, repeat video
+            Return in the grid   Open
+            ⌘⌫   Move to Trash
+            """
+        alert.beginSheetModal(for: window!)
+    }
+
+    private func seek(_ seconds: Double) {
+        guard let player = playerView.player else { return }
+        let time = player.currentTime() + CMTime(seconds: seconds, preferredTimescale: 600)
+        player.seek(to: max(time, .zero), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// In the grid, file commands act on the highlighted file.
+    private func selectFromGrid() {
+        if !grid.isHidden, let chosen = grid.selected { index = chosen }
+    }
 
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
@@ -227,6 +468,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     @objc func rotateLeft(_ sender: Any?) { pictureView.rotate(clockwise: false) }
 
     @objc func moveToTrash(_ sender: Any?) {
+        selectFromGrid()
         guard let url = current else { return }
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -234,19 +476,24 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             NSAlert(error: error).beginSheetModal(for: window!)
             return
         }
+        let inGrid = !grid.isHidden
         files.remove(at: index)
-        strip.setFiles(files)
+        setFiles()
         index = min(index, max(files.count - 1, 0))
         show()
+        if inGrid { enterGrid() }
     }
 
     @objc func toggleStrip(_ sender: Any?) {
-        strip.isHidden.toggle()
+        let shown = !UserDefaults.standard.bool(forKey: "thumbnails")
+        UserDefaults.standard.set(shown, forKey: "thumbnails")
+        strip.isHidden = !shown || !grid.isHidden
         content.needsLayout = true
     }
 
     @objc func toggleDetails(_ sender: Any?) {
         details.isHidden.toggle()
+        UserDefaults.standard.set(!details.isHidden, forKey: "details")
         content.needsLayout = true
         showDetails()
     }
@@ -273,13 +520,44 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(openDocument(_:)) || current != nil
+        if item.action == #selector(sortBy(_:)) {
+            item.state = item.tag == sort.rawValue ? .on : .off
+            return true
+        }
+        if item.action == #selector(reverseOrder(_:)) {
+            item.state = descending ? .on : .off
+            return true
+        }
+        let always: [Selector] = [#selector(openDocument(_:)), #selector(showShortcuts(_:))]
+        return current != nil || always.contains { $0 == item.action }
     }
 
     /// Keys without Command; those with it belong to the menu.
     func handleKey(_ event: NSEvent) -> Bool {
         if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty { return false }
+        // A sheet has its own keys.
+        if window?.attachedSheet != nil { return false }
+        if !grid.isHidden {
+            // Arrows and Return belong to the grid.
+            switch event.charactersIgnoringModifiers {
+            case "g": toggleGrid(nil)
+            case "f": window!.toggleFullScreen(nil)
+            case "?": showShortcuts(nil)
+            default:
+                if event.keyCode == 53 {
+                    toggleGrid(nil)
+                } else if event.keyCode == 117 {
+                    moveToTrash(nil)
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        let shift = event.modifierFlags.contains(.shift)
         switch event.keyCode {
+        case 123 where shift && playerView.player != nil: seek(-5)
+        case 124 where shift && playerView.player != nil: seek(5)
         case 123, 116, 51: previousItem(nil)  // left, page up, delete
         case 124, 121: nextItem(nil)  // right, page down
         case 115: firstItem(nil)
@@ -291,6 +569,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             } else {
                 nextItem(nil)
             }
+        case 53 where slideshow != nil: stopSlideshow()
         case 53 where window!.styleMask.contains(.fullScreen): window!.toggleFullScreen(nil)
         default:
             switch event.charactersIgnoringModifiers {
@@ -303,6 +582,14 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             case "f": window!.toggleFullScreen(nil)
             case "t": toggleStrip(nil)
             case "i": toggleDetails(nil)
+            case "g": toggleGrid(nil)
+            case "s": toggleSlideshow(nil)
+            case "?": showShortcuts(nil)
+            case "/" where shift: showShortcuts(nil)
+            case "m":
+                muted.toggle()
+                playerView.player?.isMuted = muted
+            case "l": repeats.toggle()
             default: return false
             }
         }
@@ -314,12 +601,16 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private let items: [(id: String, label: String, symbol: String, action: Selector)] = [
         ("previous", "Previous", "chevron.left", #selector(previousItem(_:))),
         ("next", "Next", "chevron.right", #selector(nextItem(_:))),
+        ("grid", "Grid", "square.grid.2x2", #selector(toggleGrid(_:))),
         ("rotate", "Rotate", "rotate.right", #selector(rotateRight(_:))),
         ("trash", "Move to Trash", "trash", #selector(moveToTrash(_:))),
     ]
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.init("previous"), .init("next"), .flexibleSpace, .init("rotate"), .init("trash")]
+        [
+            .init("previous"), .init("next"), .flexibleSpace, .init("grid"), .init("rotate"),
+            .init("trash"),
+        ]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

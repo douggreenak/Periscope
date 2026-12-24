@@ -1,29 +1,34 @@
 import AppKit
 
-/// The row of thumbnails under the picture.
+/// The folder's thumbnails: a row under the picture, or a grid that replaces it.
 final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDelegate {
     static let height: CGFloat = 88
 
+    /// A click in the row, or a double click or Return in the grid.
     var onChoose: ((Int) -> Void)?
-    private let grid = NSCollectionView()
+    private let grid = ThumbnailView()
+    private let isGrid: Bool
     private let loader: Loader
     private var files: [URL] = []
     private let cache = NSCache<NSURL, NSImage>()
     private let queue: OperationQueue = {
         let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 2
+        queue.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
         queue.qualityOfService = .utility
         return queue
     }()
 
-    init(loader: Loader) {
+    init(loader: Loader, asGrid: Bool = false) {
         self.loader = loader
+        isGrid = asGrid
         super.init(frame: NSRect(x: 0, y: 0, width: 1100, height: Self.height))
         let layout = NSCollectionViewFlowLayout()
-        layout.scrollDirection = .horizontal
-        layout.itemSize = NSSize(width: 96, height: 66)
-        layout.minimumLineSpacing = 6
-        layout.sectionInset = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        layout.scrollDirection = asGrid ? .vertical : .horizontal
+        layout.itemSize =
+            asGrid ? NSSize(width: 184, height: 144) : NSSize(width: 96, height: 66)
+        layout.minimumLineSpacing = asGrid ? 12 : 6
+        let margin: CGFloat = asGrid ? 12 : 6
+        layout.sectionInset = NSEdgeInsets(top: margin, left: 8, bottom: margin, right: 8)
         grid.collectionViewLayout = layout
         grid.dataSource = self
         grid.delegate = self
@@ -32,7 +37,11 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         grid.register(Cell.self, forItemWithIdentifier: Cell.id)
         grid.frame = bounds
         documentView = grid
-        hasHorizontalScroller = true
+        grid.onOpen = { [weak self] in
+            if let self, let index = self.selected { self.onChoose?(index) }
+        }
+        hasHorizontalScroller = !asGrid
+        hasVerticalScroller = asGrid
         autohidesScrollers = true
         scrollerStyle = .overlay
         drawsBackground = false
@@ -45,12 +54,20 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         grid.reloadData()
     }
 
+    var selected: Int? { grid.selectionIndexPaths.first?.item }
+
     func select(_ index: Int) {
         guard files.indices.contains(index) else { return }
         let path = IndexPath(item: index, section: 0)
         grid.layoutSubtreeIfNeeded()
         grid.selectionIndexPaths = [path]
-        grid.scrollToItems(at: [path], scrollPosition: .centeredHorizontally)
+        grid.scrollToItems(
+            at: [path], scrollPosition: isGrid ? .centeredVertically : .centeredHorizontally)
+    }
+
+    /// Gives the grid the keyboard, so arrows move about it.
+    func takeFocus() {
+        window?.makeFirstResponder(grid)
     }
 
     func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -85,7 +102,26 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
-        if let first = paths.first { onChoose?(first.item) }
+        // In the grid a click only highlights; opening takes a second one.
+        if !isGrid, let first = paths.first { onChoose?(first.item) }
+    }
+}
+
+/// Reports double clicks and Return.
+private final class ThumbnailView: NSCollectionView {
+    var onOpen: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        if event.clickCount == 2 { onOpen?() }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 76 {
+            onOpen?()
+        } else {
+            super.keyDown(with: event)
+        }
     }
 }
 

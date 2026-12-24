@@ -2,7 +2,7 @@ import AppKit
 
 let launched = Date()
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let loader = Loader()
     private var viewer: ViewerController!
     private var requested: URL?
@@ -36,6 +36,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Fills Open With as it opens, for the file on screen at that moment.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let url = viewer.current else { return }
+        let apps = NSWorkspace.shared.urlsForApplications(toOpen: url)
+            .filter { $0.standardizedFileURL != Bundle.main.bundleURL.standardizedFileURL }
+        for app in apps.prefix(20) {
+            let name = FileManager.default.displayName(atPath: app.path)
+            let item = NSMenuItem(title: name, action: #selector(openIn(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = app
+            let icon = NSWorkspace.shared.icon(forFile: app.path)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func openIn(_ item: NSMenuItem) {
+        guard let url = viewer.current, let app = item.representedObject as? URL else { return }
+        NSWorkspace.shared.open(
+            [url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     private func makeMenu() -> NSMenu {
@@ -56,6 +80,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return item
         }
         typealias V = ViewerController
+        func sortMenu() -> NSMenuItem {
+            let holder = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
+            let sorting = NSMenu(title: "Sort By")
+            for (order, title) in ["Name", "Date Changed", "Size"].enumerated() {
+                let entry = item(title, #selector(V.sortBy(_:)))
+                entry.tag = order
+                sorting.addItem(entry)
+            }
+            sorting.addItem(.separator())
+            sorting.addItem(item("Reverse Order", #selector(V.reverseOrder(_:))))
+            holder.submenu = sorting
+            return holder
+        }
+        /// Lists the other apps that open the current file, such as an editor.
+        func openWith() -> NSMenuItem {
+            let holder = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: "Open With")
+            submenu.delegate = self
+            holder.submenu = submenu
+            return holder
+        }
         menu("Periscope", [
             item("About Periscope", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
@@ -65,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu("File", [
             item("Open…", #selector(V.openDocument(_:)), "o"),
             item("Show in Finder", #selector(V.showInFinder(_:)), "r"),
+            openWith(),
+            item("Rename…", #selector(V.renameItem(_:))),
             item("Move to Trash", #selector(V.moveToTrash(_:)), "\u{8}"),
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
@@ -75,6 +122,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Actual Size", #selector(V.actualSize(_:)), "0"),
             item("Zoom In", #selector(V.zoomIn(_:)), "+"),
             item("Zoom Out", #selector(V.zoomOut(_:)), "-"),
+            .separator(),
+            item("Grid", #selector(V.toggleGrid(_:))),
+            item("Slideshow", #selector(V.toggleSlideshow(_:))),
+            .separator(),
+            sortMenu(),
             .separator(),
             item("Show Thumbnails", #selector(V.toggleStrip(_:))),
             item("Show Details", #selector(V.toggleDetails(_:))),
@@ -88,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Previous", #selector(V.previousItem(_:))),
             item("Next", #selector(V.nextItem(_:))),
         ])
+        menu("Help", [item("Keyboard Shortcuts", #selector(V.showShortcuts(_:)))])
         return bar
     }
 }

@@ -8,6 +8,13 @@ final class PictureView: NSScrollView {
     private var fitted = true
     /// A stand-in for a larger picture, so it may be drawn bigger than it is.
     private var isPreview = false
+    /// Told the zoom, in percent of actual size, when it changes.
+    var onZoom: ((Int?) -> Void)?
+
+    private func reportZoom() {
+        let known = image != nil && !isPreview
+        onZoom?(known ? Int((magnification / actualScale * 100).rounded()) : nil)
+    }
 
     init() {
         super.init(frame: .zero)
@@ -22,6 +29,9 @@ final class PictureView: NSScrollView {
         NotificationCenter.default.addObserver(
             forName: NSScrollView.willStartLiveMagnifyNotification, object: self, queue: .main
         ) { [weak self] _ in self?.fitted = false }
+        NotificationCenter.default.addObserver(
+            forName: NSScrollView.didEndLiveMagnifyNotification, object: self, queue: .main
+        ) { [weak self] _ in self?.reportZoom() }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -47,6 +57,7 @@ final class PictureView: NSScrollView {
         surface.layer?.contents = image
         guard let image else {
             surface.setFrameSize(.zero)
+            reportZoom()
             return
         }
         // The layer is turned, so the view takes the turned size.
@@ -71,6 +82,7 @@ final class PictureView: NSScrollView {
         fitted = true
         minMagnification = min(fitScale, actualScale)
         magnification = fitScale
+        reportZoom()
     }
 
     func actualSize() {
@@ -86,6 +98,7 @@ final class PictureView: NSScrollView {
     private func zoom(to scale: CGFloat) {
         let centre = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
         setMagnification(min(max(scale, minMagnification), maxMagnification), centeredAt: centre)
+        reportZoom()
     }
 
     func rotate(clockwise: Bool) {
@@ -127,6 +140,7 @@ final class PictureView: NSScrollView {
             let point = contentView.convert(event.locationInWindow, from: nil)
             let scale = magnification * (event.scrollingDeltaY > 0 ? 1.2 : 1 / 1.2)
             setMagnification(min(max(scale, minMagnification), maxMagnification), centeredAt: point)
+            reportZoom()
         }
     }
 }

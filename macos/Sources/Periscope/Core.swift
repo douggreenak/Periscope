@@ -11,9 +11,15 @@ enum Kind: Int32 {
     }
 }
 
+/// What a folder's files are ordered by; the values match the core's.
+enum SortOrder: Int {
+    case name = 0, date = 1, size = 2
+}
+
 /// The media files beside `url`, in viewing order.
-func openFolder(_ url: URL) -> (files: [URL], index: Int)? {
-    guard let folder = ps_folder_open(url.path) else { return nil }
+func openFolder(_ url: URL, sort: SortOrder, descending: Bool) -> (files: [URL], index: Int)? {
+    guard let folder = ps_folder_open_sorted(url.path, Int32(sort.rawValue), descending ? 1 : 0)
+    else { return nil }
     defer { ps_folder_free(folder) }
     let files = (0..<ps_folder_count(folder)).map {
         URL(fileURLWithPath: String(cString: ps_folder_path(folder, $0)!))
