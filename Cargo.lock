@@ -1808,6 +1808,7 @@ dependencies = [
  "memchr",
  "moxcms 0.9.3",
  "rawler",
+ "rayon",
  "resvg",
  "tempfile",
  "zune-core",

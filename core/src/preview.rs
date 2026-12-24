@@ -5,11 +5,12 @@ use std::io::Cursor;
 use std::path::Path;
 
 use image::metadata::Orientation;
-use image::{ImageFormat, ImageReader, RgbaImage};
+use image::{ImageFormat, ImageReader};
 
 use crate::decode::{decode, failed, finish, read_capped, still, Error, Frame, Image};
 use crate::develop::develop;
 use crate::folder::{extension, kind_of, MediaKind};
+use crate::pixels;
 
 /// Files larger than this are not scanned.
 const MAX_SCAN_BYTES: u64 = 256 * 1024 * 1024;
@@ -229,11 +230,12 @@ fn shrink(mut picture: Image, max: u32) -> Result<Image, Error> {
     let (mut width, mut height, mut pixels) = (picture.width, picture.height, frame.pixels);
     if long > max {
         let scale = |side: u32| ((side as u64 * max as u64 / long as u64) as u32).max(1);
-        let full = RgbaImage::from_raw(width, height, pixels)
-            .ok_or_else(|| failed("inconsistent picture size"))?;
-        let small = image::imageops::thumbnail(&full, scale(width), scale(height));
-        (width, height) = small.dimensions();
-        pixels = small.into_raw();
+        if pixels.len() != width as usize * height as usize * 4 {
+            return Err(failed("inconsistent picture size"));
+        }
+        let (to_w, to_h) = (scale(width), scale(height));
+        pixels = pixels::shrink(&pixels, width, height, to_w, to_h);
+        (width, height) = (to_w, to_h);
     }
     Ok(Image {
         width,

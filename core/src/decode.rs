@@ -6,8 +6,10 @@ use std::path::Path;
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use rayon::prelude::*;
 
 use crate::folder::extension;
+use crate::pixels::{orient, premultiply, rgb_to_rgba};
 use crate::preview::{is_raw, raw};
 
 /// Largest single picture, and largest total for all frames of an animation.
@@ -142,24 +144,25 @@ fn jpeg(path: &Path) -> Option<Image> {
         .unwrap_or(Orientation::NoTransforms);
     let icc = decoder.icc_profile();
 
-    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
-    let mut picture = DynamicImage::ImageRgba8(buffer);
-    picture.apply_orientation(orientation);
-    let DynamicImage::ImageRgba8(mut rgba) = picture else {
-        return None;
-    };
+    let mut rgba = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
     if let Some(icc) = icc {
         convert_to_srgb(&mut rgba, &icc);
     }
+    Some(upright(rgba, orientation))
+}
+
+/// Turns a finished picture the right way up and wraps it.
+fn upright(rgba: image::RgbaImage, orientation: Orientation) -> Image {
     let (width, height) = rgba.dimensions();
-    Some(Image {
+    let (pixels, width, height) = orient(rgba.into_raw(), width, height, orientation);
+    Image {
         width,
         height,
         frames: vec![Frame {
-            pixels: rgba.into_raw(),
+            pixels,
             delay_ms: 0,
         }],
-    })
+    }
 }
 
 /// Print-ready JPEGs hold inks plus a profile saying what those inks look like.
@@ -194,9 +197,7 @@ fn cmyk_jpeg(data: &[u8]) -> Option<Image> {
         .exif()
         .and_then(|e| Orientation::from_exif_chunk(e))
         .unwrap_or(Orientation::NoTransforms);
-    let mut picture = DynamicImage::ImageRgba8(rgba);
-    picture.apply_orientation(orientation);
-    Some(finish(picture, None))
+    Some(upright(rgba, orientation))
 }
 
 pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
@@ -215,9 +216,15 @@ pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     }
     let icc = decoder.icc_profile().ok().flatten().or(fallback_icc);
 
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
-    picture.apply_orientation(orientation);
-    Ok(finish(picture, icc.as_deref()))
+    let picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
+    let mut picture = finish(picture, icc.as_deref());
+    if let Some(frame) = picture.frames.pop() {
+        let (pixels, width, height) =
+            orient(frame.pixels, picture.width, picture.height, orientation);
+        (picture.width, picture.height) = (width, height);
+        picture.frames.push(Frame { pixels, ..frame });
+    }
+    Ok(picture)
 }
 
 pub(crate) fn finish(picture: DynamicImage, icc: Option<&[u8]>) -> Image {
@@ -232,7 +239,15 @@ pub(crate) fn finish(picture: DynamicImage, icc: Option<&[u8]>) -> Image {
         picture
     };
     let has_alpha = picture.color().has_alpha();
-    let mut rgba = picture.into_rgba8();
+    let mut rgba = match picture {
+        // By far the commonest layout without alpha.
+        DynamicImage::ImageRgb8(rgb) => {
+            let (width, height) = rgb.dimensions();
+            let pixels = rgb_to_rgba(rgb.as_raw(), width);
+            image::RgbaImage::from_raw(width, height, pixels).unwrap_or_default()
+        }
+        other => other.into_rgba8(),
+    };
     let (width, height) = rgba.dimensions();
     if let Some(icc) = icc {
         convert_to_srgb(&mut rgba, icc);
@@ -288,18 +303,19 @@ fn convert_to_srgb(rgba: &mut image::RgbaImage, icc: &[u8]) {
         return;
     };
     let row = (rgba.width() as usize * 4).max(1);
-    let mut input = Vec::new();
-    for line in rgba.chunks_exact_mut(row) {
-        input.clear();
-        if layout == Layout::Rgba {
-            input.extend_from_slice(line);
-        } else {
-            input.extend(line.chunks_exact(4).flat_map(|p| [p[0], p[3]]));
-        }
-        if transform.transform(&input, line).is_err() {
-            return;
-        }
-    }
+    rgba.par_chunks_mut(row * 16)
+        .for_each_init(Vec::new, |input, lines| {
+            for line in lines.chunks_exact_mut(row) {
+                input.clear();
+                if layout == Layout::Rgba {
+                    input.extend_from_slice(line);
+                } else {
+                    input.extend(line.chunks_exact(4).flat_map(|p| [p[0], p[3]]));
+                }
+                // A row the profile cannot convert is left as it was.
+                let _ = transform.transform(input, line);
+            }
+        });
 }
 
 /// Converts four-channel ink values (0 is no ink) to sRGB through the file's
@@ -326,17 +342,6 @@ fn cmyk_to_srgb(ink: &[u8], rgba: &mut [u8], icc: &[u8]) -> bool {
     }
     rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
     true
-}
-
-fn premultiply(pixels: &mut [u8]) {
-    for p in pixels.chunks_exact_mut(4) {
-        let a = p[3] as u32;
-        if a != 255 {
-            for c in &mut p[..3] {
-                *c = ((*c as u32 * a + 127) / 255) as u8;
-            }
-        }
-    }
 }
 
 fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {

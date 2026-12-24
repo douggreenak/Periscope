@@ -16,6 +16,7 @@ moxcms = "0.9.3"
 # The 0.8.0 release allocates whatever size a damaged file claims, which aborts
 # the app. Return to a release once one includes the fix.
 rawler = { git = "https://github.com/dnglab/dnglab", rev = "f8be5298db0e481df0207c52df33fc82cfb43962" }
+rayon = "1"
 resvg = "0.51.0"
 zune-core = "0.5"
 zune-jpeg = "0.5"

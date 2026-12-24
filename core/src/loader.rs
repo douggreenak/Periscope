@@ -5,6 +5,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::decode::{decode, Error, Image};
 use crate::disk::{Store, WORTH_KEEPING};
+use crate::pixels::swap_red_blue;
 
 /// Byte order of the pixels handed out: GTK and macOS take RGBA, Windows BGRA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,9 +142,7 @@ impl Shared {
     fn ordered(&self, mut image: Image) -> Image {
         if self.order == PixelOrder::Bgra {
             for frame in &mut image.frames {
-                for p in frame.pixels.chunks_exact_mut(4) {
-                    p.swap(0, 2);
-                }
+                swap_red_blue(&mut frame.pixels);
             }
         }
         image

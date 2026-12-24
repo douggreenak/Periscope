@@ -7,6 +7,7 @@ mod ffi;
 mod folder;
 mod info;
 mod loader;
+mod pixels;
 mod preview;
 mod psd;
 
