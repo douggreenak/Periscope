@@ -13,7 +13,7 @@ import sys
 def main():
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked"],
-        capture_output=True, check=True, text=True).stdout)
+        capture_output=True, check=True, encoding="utf-8").stdout)
     libraries, texts = [], {}
     for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
         if package["source"] is None:  # part of Periscope
