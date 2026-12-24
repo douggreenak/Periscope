@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer timer = new();
     private readonly MediaPlayer player = new();
     private int index;
+    /// <summary>1 after moving forwards, -1 after moving back.</summary>
+    private int direction = 1;
     /// <summary>Bumped on every change of picture, so late results are dropped.</summary>
     private int generation;
     private Picture? picture;
@@ -193,6 +195,7 @@ public sealed partial class MainWindow : Window
     private void Go(int target)
     {
         if (files.Count == 0) return;
+        if (Math.Abs(target - index) == 1) direction = target - index;
         var wrapped = ((target % files.Count) + files.Count) % files.Count;
         if (wrapped == index) return;
         index = wrapped;
@@ -381,10 +384,13 @@ public sealed partial class MainWindow : Window
     private void Prefetch()
     {
         var wanted = new List<string>();
-        for (var distance = 1; distance <= 2 && distance < files.Count; distance++)
-            foreach (var i in new[] { (index + distance) % files.Count, (index + files.Count - distance) % files.Count })
-                if (Native.KindOf(files[i]) != Kind.Video && !wanted.Contains(files[i]))
-                    wanted.Add(files[i]);
+        // Nearest first: the next one, the one just left, then further ahead.
+        foreach (var distance in files.Count > 1 ? new[] { 1, -1, 2, 3 } : Array.Empty<int>())
+        {
+            var i = ((index + distance * direction) % files.Count + files.Count) % files.Count;
+            if (i != index && Native.KindOf(files[i]) != Kind.Video && !wanted.Contains(files[i]))
+                wanted.Add(files[i]);
+        }
         loader.Prefetch(wanted);
     }
 

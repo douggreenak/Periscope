@@ -17,6 +17,9 @@ pub enum PixelOrder {
 const CACHE_BYTES: usize = 768 * 1024 * 1024;
 const THUMBNAIL_BYTES: usize = 96 * 1024 * 1024;
 const WORKERS: usize = 2;
+/// Pictures being decoded at once for the screen. A second one lets the newest
+/// request start without waiting for the one it replaced.
+const FOREGROUND: usize = 2;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -45,6 +48,10 @@ struct State {
     queue: VecDeque<PathBuf>,
     closed: bool,
     thumbnails: Vec<((Key, u32), Arc<Image>)>,
+    /// Counts calls to `load`; only the latest is still wanted.
+    latest: u64,
+    /// Calls to `load` that are decoding.
+    foreground: usize,
 }
 
 struct Shared {
@@ -74,10 +81,20 @@ impl Loader {
         Loader { shared }
     }
 
-    /// Returns the picture, decoding it now unless it is cached or on its way.
-    /// Blocks, so call it from a background thread.
+    /// Returns the picture on screen now, decoding it unless it is cached or
+    /// on its way. Blocks, so call it from a background thread.
+    ///
+    /// Only the latest call matters: an older one that has not started decoding
+    /// gives up with [`Error::Failed`], so that holding an arrow key does not
+    /// queue up every picture passed.
     pub fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
-        self.shared.load(path)
+        let ticket = {
+            let mut state = self.shared.state.lock().unwrap();
+            state.latest += 1;
+            self.shared.changed.notify_all();
+            state.latest
+        };
+        self.shared.load(path, Some(ticket))
     }
 
     /// How many threads are worth making thumbnails on.
@@ -135,11 +152,14 @@ impl Drop for Loader {
 }
 
 /// Clears the busy mark even if a decoder panics, so no caller waits forever.
-struct Busy<'a>(&'a Shared, Key);
+struct Busy<'a>(&'a Shared, Key, bool);
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().busy.remove(&self.1);
+        let mut state = self.0.state.lock().unwrap();
+        state.busy.remove(&self.1);
+        state.foreground -= usize::from(self.2);
+        drop(state);
         self.0.changed.notify_all();
     }
 }
@@ -175,7 +195,8 @@ impl Shared {
         Ok(image)
     }
 
-    fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
+    /// `ticket` is set for the screen and `None` for reading ahead.
+    fn load(&self, path: &Path, ticket: Option<u64>) -> Result<Arc<Image>, Error> {
         let key = Key::new(path);
         let mut state = self.state.lock().unwrap();
         loop {
@@ -185,14 +206,19 @@ impl Shared {
                 state.cache.push(entry);
                 return Ok(image);
             }
-            if !state.busy.contains_key(&key) {
+            if ticket.is_some_and(|t| t != state.latest) {
+                return Err(Error::Failed("no longer wanted".into()));
+            }
+            let full = ticket.is_some() && state.foreground >= FOREGROUND;
+            if !full && !state.busy.contains_key(&key) {
                 break;
             }
             state = self.changed.wait(state).unwrap();
         }
         state.busy.insert(key.clone(), ());
+        state.foreground += usize::from(ticket.is_some());
         drop(state);
-        let busy = Busy(self, key.clone());
+        let busy = Busy(self, key.clone(), ticket.is_some());
 
         // A decoder bug must show as a broken file, not take the app down.
         let image = std::panic::catch_unwind(|| decode(path))
@@ -227,6 +253,36 @@ fn worker(shared: &Shared) {
             }
         };
         // Errors are reported when the picture is actually asked for.
-        let _ = shared.load(&path);
+        let _ = shared.load(&path, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_latest_request_waits_for_a_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbaImage::new(4, 4).save(&path).unwrap();
+        let loader = Arc::new(Loader::new(PixelOrder::Rgba));
+        // Pretend both slots are taken by slow pictures.
+        loader.shared.state.lock().unwrap().foreground = FOREGROUND;
+        let spawn = || {
+            let (loader, path) = (loader.clone(), path.clone());
+            std::thread::spawn(move || loader.load(&path).is_ok())
+        };
+        let first = spawn();
+        while loader.shared.state.lock().unwrap().latest < 1 {
+            std::thread::yield_now();
+        }
+        let second = spawn();
+        // The first gives up as soon as the second arrives.
+        assert!(!first.join().unwrap());
+        loader.shared.state.lock().unwrap().foreground = 0;
+        loader.shared.changed.notify_all();
+        assert!(second.join().unwrap());
+        assert_eq!(loader.shared.state.lock().unwrap().foreground, 0);
     }
 }

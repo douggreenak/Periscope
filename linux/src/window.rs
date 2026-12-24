@@ -11,7 +11,9 @@ use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind};
 use crate::canvas::Canvas;
 use crate::strip::Strip;
 
-const PICTURES_AHEAD: usize = 2;
+/// How far to read ahead, in the direction of travel and behind.
+const PICTURES_AHEAD: isize = 3;
+const PICTURES_BEHIND: isize = 1;
 
 pub struct Viewer {
     pub window: adw::ApplicationWindow,
@@ -32,6 +34,8 @@ pub struct Viewer {
     loader: Arc<Loader>,
     files: RefCell<Vec<PathBuf>>,
     index: Cell<usize>,
+    /// 1 after moving forwards, -1 after moving back.
+    direction: Cell<isize>,
     /// Bumped on every change of picture, so late results are dropped.
     generation: Cell<u64>,
     started: Instant,
@@ -151,6 +155,7 @@ impl Viewer {
             loader,
             files: RefCell::default(),
             index: Cell::new(0),
+            direction: Cell::new(1),
             generation: Cell::new(0),
             started,
         });
@@ -186,6 +191,7 @@ impl Viewer {
     }
 
     fn step(self: &Rc<Self>, by: isize) {
+        self.direction.set(by.signum());
         let len = self.files.borrow().len() as isize;
         if len > 0 {
             self.go((self.index.get() as isize + by).rem_euclid(len) as usize);
@@ -391,15 +397,18 @@ impl Viewer {
 
     fn prefetch(&self) {
         let files = self.files.borrow();
-        let len = files.len();
-        let at = self.index.get();
+        let len = files.len() as isize;
+        let at = self.index.get() as isize;
+        let way = self.direction.get();
         let mut wanted = Vec::new();
-        for distance in 1..=PICTURES_AHEAD.min(len.saturating_sub(1)) {
-            for i in [(at + distance) % len, (at + len - distance) % len] {
-                let path = &files[i];
-                if kind_of(path) != Some(MediaKind::Video) && !wanted.contains(path) {
-                    wanted.push(path.clone());
-                }
+        // Nearest first: the next one, the one just left, then further ahead.
+        let order = [1, -PICTURES_BEHIND].into_iter().chain(2..=PICTURES_AHEAD);
+        for distance in order.filter(|_| len > 1) {
+            let path = &files[(at + distance * way).rem_euclid(len) as usize];
+            let current = &files[at as usize];
+            if path != current && kind_of(path) != Some(MediaKind::Video) && !wanted.contains(path)
+            {
+                wanted.push(path.clone());
             }
         }
         self.loader.prefetch(wanted);

@@ -14,6 +14,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private let message = NSTextField(wrappingLabelWithString: "")
     private var files: [URL] = []
     private var index = 0
+    /// 1 after moving forwards, -1 after moving back.
+    private var direction = 1
     /// Bumped on every change of picture, so late results are dropped.
     private var generation = 0
     private var statusObservation: NSKeyValueObservation?
@@ -176,9 +178,10 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private func prefetch() {
         var wanted: [URL] = []
         let count = files.count
-        for distance in 1...2 where distance < count {
-            for i in [(index + distance) % count, (index + count - distance) % count]
-            where Kind.of(files[i]) != .video && !wanted.contains(files[i]) {
+        // Nearest first: the next one, the one just left, then further ahead.
+        for distance in [1, -1, 2, 3] where count > 1 {
+            let i = ((index + distance * direction) % count + count) % count
+            if i != index && Kind.of(files[i]) != .video && !wanted.contains(files[i]) {
                 wanted.append(files[i])
             }
         }
@@ -206,8 +209,14 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    @objc func previousItem(_ sender: Any?) { go(to: index - 1) }
-    @objc func nextItem(_ sender: Any?) { go(to: index + 1) }
+    @objc func previousItem(_ sender: Any?) {
+        direction = -1
+        go(to: index - 1)
+    }
+    @objc func nextItem(_ sender: Any?) {
+        direction = 1
+        go(to: index + 1)
+    }
     @objc func firstItem(_ sender: Any?) { go(to: 0) }
     @objc func lastItem(_ sender: Any?) { go(to: files.count - 1) }
     @objc func fitToWindow(_ sender: Any?) { pictureView.fit() }
