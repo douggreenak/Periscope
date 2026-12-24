@@ -254,12 +254,20 @@ impl Viewer {
                 self.index.set(folder.index);
                 self.files.replace(folder.files);
                 self.browser.set_files(&self.files.borrow());
-                // A folder opens as a grid, a file as that picture.
+                // A folder opens as a grid, a file as that picture. The grid
+                // comes up directly: nothing is decoded or played behind it.
                 if path.is_dir() && !self.files.borrow().is_empty() {
-                    self.show();
+                    self.generation.set(self.generation.get() + 1);
+                    self.set_actions_enabled(true);
+                    self.browser.select(self.index.get());
+                    self.show_details();
                     self.enter_grid();
+                    self.update_title();
                 } else {
                     self.show();
+                    if path.is_dir() {
+                        self.status.set_title("No Pictures in This Folder");
+                    }
                 }
             }
             Err(e) => self.toast(&format!("Cannot open: {e}")),
