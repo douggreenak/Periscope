@@ -57,7 +57,10 @@ impl Browser {
         let names = gtk::StringList::new(&[]);
         let selection = gtk::SingleSelection::new(Some(names.clone()));
 
-        let strip_list = gtk::ListView::new(Some(selection.clone()), Some(factory(&queue, 96, 72)));
+        let strip_list = gtk::ListView::new(
+            Some(selection.clone()),
+            Some(factory(&queue, 96, 64, false)),
+        );
         strip_list.set_orientation(gtk::Orientation::Horizontal);
         strip_list.set_single_click_activate(true);
         strip_list.add_css_class("navigation-sidebar");
@@ -67,8 +70,10 @@ impl Browser {
             .child(&strip_list)
             .build();
 
-        let grid_list =
-            gtk::GridView::new(Some(selection.clone()), Some(factory(&queue, 192, 144)));
+        let grid_list = gtk::GridView::new(
+            Some(selection.clone()),
+            Some(factory(&queue, 192, 144, true)),
+        );
         grid_list.set_max_columns(32);
         grid_list.add_css_class("navigation-sidebar");
         grid_list.connect_activate(move |_, position| opened(position as usize));
@@ -147,14 +152,32 @@ fn reveal<W: IsA<gtk::Widget>>(
     });
 }
 
-fn factory(queue: &Arc<Queue>, width: i32, height: i32) -> gtk::SignalListItemFactory {
+fn icon(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "image-x-generic-symbolic",
+        MediaKind::Video => "video-x-generic-symbolic",
+        MediaKind::Audio => "audio-x-generic-symbolic",
+        MediaKind::Text => "text-x-generic-symbolic",
+        MediaKind::Folder => "folder-symbolic",
+    }
+}
+
+fn factory(queue: &Arc<Queue>, width: i32, height: i32, named: bool) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(move |_, item| {
         let image = gtk::Image::new();
         image.set_pixel_size(height);
         image.set_size_request(width, height);
+        let label = gtk::Label::new(None);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.set_max_width_chars(1);
+        label.set_hexpand(true);
+        label.add_css_class("caption");
+        let both = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        both.append(&image);
+        both.append(&label);
         if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            item.set_child(Some(&image));
+            item.set_child(Some(&both));
         }
     });
     let queue = queue.clone();
@@ -163,7 +186,9 @@ fn factory(queue: &Arc<Queue>, width: i32, height: i32) -> gtk::SignalListItemFa
             return;
         };
         let (Some(image), Some(path)) = (
-            item.child().and_downcast::<gtk::Image>(),
+            item.child()
+                .and_then(|c| c.first_child())
+                .and_downcast::<gtk::Image>(),
             item.item().and_downcast::<gtk::StringObject>(),
         ) else {
             return;
@@ -175,11 +200,18 @@ fn factory(queue: &Arc<Queue>, width: i32, height: i32) -> gtk::SignalListItemFa
         };
         image.set_widget_name(&uri);
         image.set_tooltip_text(path.file_name().and_then(|n| n.to_str()));
-        if kind_of(&path) == Some(MediaKind::Video) {
-            image.set_icon_name(Some("video-x-generic-symbolic"));
+        let kind = kind_of(&path);
+        if let Some(label) = image.next_sibling().and_downcast::<gtk::Label>() {
+            label.set_text(&path.file_name().unwrap_or_default().to_string_lossy());
+            // The row of thumbnails names only what a picture does not show.
+            label.set_visible(named || kind != MediaKind::Image);
+        }
+        image.set_icon_name(Some(icon(kind)));
+        if kind != MediaKind::Image {
+            let mut jobs = queue.jobs.lock().unwrap();
+            jobs.retain(|j| j.target.upgrade().is_some_and(|t| t != image));
             return;
         }
-        image.set_icon_name(Some("image-x-generic-symbolic"));
         let mut jobs = queue.jobs.lock().unwrap();
         // Widgets are reused, and only each one's latest file matters. This
         // also keeps the queue no longer than the number of widgets.

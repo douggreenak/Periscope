@@ -8,6 +8,14 @@ use gtk::{gdk, glib, graphene, gsk};
 
 type ZoomReport = Box<dyn Fn(Option<u32>)>;
 
+/// What the mouse and zoom keys ask of a 3D model.
+#[derive(Clone, Copy)]
+pub enum Turn {
+    Drag(f64, f64),
+    Zoom(f64),
+    Reset,
+}
+
 mod imp {
     use super::*;
 
@@ -25,6 +33,8 @@ mod imp {
         /// Told the zoom, in percent of actual size, when it changes.
         pub on_zoom: RefCell<Option<super::ZoomReport>>,
         pub reported: Cell<Option<u32>>,
+        /// Set while a model is shown: the view is then its to change.
+        pub orbit: RefCell<Option<std::rc::Rc<dyn Fn(super::Turn)>>>,
     }
 
     #[glib::object_subclass]
@@ -101,6 +111,7 @@ impl Canvas {
     /// Shows a new picture, fitted and unrotated.
     pub fn show_picture(&self, texture: Option<gdk::Texture>) {
         let imp = self.imp();
+        imp.orbit.take();
         imp.preview.set(false);
         imp.texture.replace(texture);
         imp.zoom.set(None);
@@ -113,6 +124,16 @@ impl Canvas {
     pub fn show_preview(&self, texture: gdk::Texture) {
         self.show_picture(Some(texture));
         self.imp().preview.set(true);
+    }
+
+    pub fn set_orbit(&self, turn: impl Fn(Turn) + 'static) {
+        self.imp().orbit.replace(Some(std::rc::Rc::new(turn)));
+    }
+
+    /// True if a model took the request.
+    fn turn(&self, by: Turn) -> bool {
+        let orbit = self.imp().orbit.borrow().clone();
+        orbit.inspect(|orbit| orbit(by)).is_some()
     }
 
     pub fn connect_zoom(&self, report: impl Fn(Option<u32>) + 'static) {
@@ -177,6 +198,9 @@ impl Canvas {
     }
 
     pub fn fit(&self) {
+        if self.turn(Turn::Reset) {
+            return;
+        }
         self.imp().zoom.set(None);
         self.imp().pan.set((0.0, 0.0));
         self.queue_draw();
@@ -190,7 +214,7 @@ impl Canvas {
 
     /// Zooms by `factor`, keeping the point `at` (widget coordinates) still.
     pub fn zoom_by(&self, factor: f64, at: Option<(f64, f64)>) {
-        if self.shown_size().is_none() {
+        if self.shown_size().is_none() || self.turn(Turn::Zoom(factor)) {
             return;
         }
         let device = self.scale_factor() as f64;
@@ -259,17 +283,27 @@ impl Canvas {
 
         let drag = gtk::GestureDrag::new();
         let origin = std::rc::Rc::new(Cell::new((0.0, 0.0)));
+        let last_drag = std::rc::Rc::new(Cell::new((0.0, 0.0)));
         drag.connect_drag_begin(glib::clone!(
             #[weak(rename_to = canvas)]
             self,
             #[strong]
             origin,
-            move |_, _, _| origin.set(canvas.imp().pan.get())
+            #[strong]
+            last_drag,
+            move |_, _, _| {
+                origin.set(canvas.imp().pan.get());
+                last_drag.set((0.0, 0.0));
+            }
         ));
         drag.connect_drag_update(glib::clone!(
             #[weak(rename_to = canvas)]
             self,
             move |_, dx, dy| {
+                let (lx, ly) = last_drag.replace((dx, dy));
+                if canvas.turn(Turn::Drag(dx - lx, dy - ly)) {
+                    return;
+                }
                 let (x, y) = origin.get();
                 canvas.imp().pan.set((x + dx, y + dy));
                 canvas.clamp_pan();

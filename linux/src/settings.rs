@@ -17,6 +17,8 @@ pub struct Settings {
     pub sort: Sort,
     pub descending: bool,
     pub auto_update: bool,
+    /// Leaves folders and other files out of the listing.
+    pub media_only: bool,
     /// Seconds since 1970.
     pub checked: i64,
 }
@@ -32,6 +34,7 @@ impl Default for Settings {
             sort: Sort::Name,
             descending: false,
             auto_update: true,
+            media_only: false,
             checked: 0,
         }
     }
@@ -78,6 +81,7 @@ impl Settings {
         settings.details = flag("details", false);
         settings.descending = flag("descending", false);
         settings.auto_update = flag("auto-update", true);
+        settings.media_only = flag("media-only", false);
         settings.checked = keys.int64(GROUP, "update-checked").unwrap_or(0);
         if let Ok(sort) = keys.string(GROUP, "sort") {
             settings.sort = sort_from_name(&sort);
@@ -95,6 +99,7 @@ impl Settings {
         keys.set_boolean(GROUP, "details", self.details);
         keys.set_boolean(GROUP, "descending", self.descending);
         keys.set_boolean(GROUP, "auto-update", self.auto_update);
+        keys.set_boolean(GROUP, "media-only", self.media_only);
         keys.set_int64(GROUP, "update-checked", self.checked);
         keys.set_string(GROUP, "sort", sort_name(self.sort));
         let path = file();

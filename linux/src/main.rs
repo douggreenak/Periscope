@@ -38,7 +38,7 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         // Full screen surrounds the picture with black, whatever the theme.
         let style = gtk::CssProvider::new();
-        style.load_from_string("window.showing { background: black; }");
+        style.load_from_string("window.showing .stage { background: black; }");
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,

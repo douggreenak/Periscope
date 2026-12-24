@@ -1,14 +1,21 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// How a file is shown. The values are those of the C interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
-    Image,
-    Video,
+    /// Drawn by the core or the system: photos, models, PDFs, fonts.
+    Image = 1,
+    Video = 2,
+    Audio = 3,
+    /// Anything else: text, a listing of contents, or the bytes.
+    Text = 4,
+    Folder = 5,
 }
 
-const IMAGE_EXTENSIONS: &[&str] = &[
+const PHOTO_EXTENSIONS: &[&str] = &[
     // decoded by the core
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "bmp", "dib", "ico", "webp", "tif", "tiff",
     "tga", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "ff", "svg", "svgz",
@@ -18,9 +25,18 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
 ];
 
+/// Drawn by the core, but not photographs.
+const DRAWN_EXTENSIONS: &[&str] = &[
+    "stl", "obj", "3mf", "f3d", "f3z", "pdf", "ttf", "otf", "ttc",
+];
+
 const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "m2ts", "mts", "ts",
-    "3gp", "3g2", "ogv", "vob",
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "m2ts", "mts", "3gp",
+    "3g2", "ogv", "vob",
+];
+
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "aif", "aiff", "caf",
 ];
 
 pub(crate) fn extension(path: &Path) -> String {
@@ -29,16 +45,56 @@ pub(crate) fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// What a file is, judged by its name. `None` for files the viewer skips.
-pub fn kind_of(path: &Path) -> Option<MediaKind> {
+/// What a file name says about the file. Unknown names are read as text.
+fn kind_of_name(path: &Path) -> MediaKind {
     let ext = extension(path);
-    if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-        Some(MediaKind::Image)
-    } else if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
-        Some(MediaKind::Video)
+    let ext = ext.as_str();
+    if PHOTO_EXTENSIONS.contains(&ext) || DRAWN_EXTENSIONS.contains(&ext) {
+        MediaKind::Image
+    } else if VIDEO_EXTENSIONS.contains(&ext) || (ext == "ts" && is_transport_stream(path)) {
+        MediaKind::Video
+    } else if AUDIO_EXTENSIONS.contains(&ext) {
+        MediaKind::Audio
     } else {
-        None
+        MediaKind::Text
     }
+}
+
+/// `.ts` is both a video format and TypeScript source.
+fn is_transport_stream(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0; 189];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| head[0] == 0x47 && head[188] == 0x47)
+}
+
+/// How `path` is to be shown.
+pub fn kind_of(path: &Path) -> MediaKind {
+    if path.is_dir() {
+        MediaKind::Folder
+    } else {
+        kind_of_name(path)
+    }
+}
+
+/// Whether "photos and videos only" keeps it.
+fn is_media(path: &Path) -> bool {
+    PHOTO_EXTENSIONS.contains(&extension(path).as_str()) || kind_of_name(path) == MediaKind::Video
+}
+
+/// Settings files that cameras and editors leave beside a photo.
+fn is_sidecar(path: &Path) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "xmp" | "thm" | "aae" | "dop" | "pp3"
+    )
+}
+
+/// The name without its extensions: `a.jpg.xmp` and `a.cr2` both give `a`.
+fn stem(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.split('.').next().unwrap_or_default().to_lowercase()
 }
 
 /// Orders names the way people do: `img2` before `img10`, ignoring case.
@@ -92,7 +148,7 @@ pub enum Sort {
     Size,
 }
 
-/// The media files of one folder, and the one to show first.
+/// The files of one folder, and the one to show first.
 #[derive(Debug, Default)]
 pub struct Folder {
     pub files: Vec<PathBuf>,
@@ -101,13 +157,19 @@ pub struct Folder {
 
 impl Folder {
     /// `path` may be a folder or a file inside one. A file that is named
-    /// directly is always listed, even if its extension is unknown.
+    /// directly is always listed.
     pub fn open(path: &Path) -> io::Result<Folder> {
-        Folder::open_sorted(path, Sort::Name, false)
+        Folder::open_sorted(path, Sort::Name, false, false)
     }
 
-    /// As `open`, in the chosen order. Files that tie are ordered by name.
-    pub fn open_sorted(path: &Path, sort: Sort, descending: bool) -> io::Result<Folder> {
+    /// As `open`, in the chosen order, folders first. Files that tie are
+    /// ordered by name. `media_only` keeps just photos and videos.
+    pub fn open_sorted(
+        path: &Path,
+        sort: Sort,
+        descending: bool,
+        media_only: bool,
+    ) -> io::Result<Folder> {
         let path = std::path::absolute(path)?;
         let is_dir = std::fs::metadata(&path)?.is_dir();
         let dir = if is_dir {
@@ -116,51 +178,71 @@ impl Folder {
             path.parent().map(Path::to_path_buf).unwrap_or_default()
         };
 
-        let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries
-                .filter_map(Result::ok)
-                .filter(|e| {
-                    let name = e.file_name();
-                    let hidden = name.as_encoded_bytes().starts_with(b".");
-                    if hidden || kind_of(Path::new(&name)).is_none() {
-                        return false;
+        let mut folders = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries.filter_map(Result::ok) {
+                    if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                        continue;
                     }
+                    let found = entry.path();
                     // The listing already says what most entries are; only
                     // links need another look.
-                    match e.file_type() {
-                        Ok(t) if t.is_symlink() => e.path().is_file(),
-                        Ok(t) => t.is_file(),
-                        Err(_) => false,
+                    let (is_folder, is_file) = match entry.file_type() {
+                        Ok(t) if t.is_symlink() => (found.is_dir(), found.is_file()),
+                        Ok(t) => (t.is_dir(), t.is_file()),
+                        Err(_) => (false, false),
+                    };
+                    if is_folder && !media_only {
+                        folders.push(found);
+                    } else if is_file && (!media_only || is_media(&found)) {
+                        files.push(found);
                     }
-                })
-                .map(|e| e.path())
-                .collect(),
+                }
+            }
             // A file can be readable inside a folder that cannot be listed.
-            Err(_) if !is_dir => Vec::new(),
+            Err(_) if !is_dir => {}
             Err(e) => return Err(e),
-        };
+        }
+        if files.iter().any(|f| is_sidecar(f)) {
+            let photos: HashSet<String> = files
+                .iter()
+                .filter(|f| PHOTO_EXTENSIONS.contains(&extension(f).as_str()))
+                .map(|f| stem(f))
+                .collect();
+            files.retain(|f| !is_sidecar(f) || !photos.contains(&stem(f)) || *f == path);
+        }
         if !is_dir && !files.contains(&path) {
             files.push(path.clone());
         }
-        files.sort_by_cached_key(|p| {
-            let name = SortKey(p.file_name().unwrap_or_default().to_string_lossy().into());
-            // Only the other orders need to ask about each file.
-            let rank = match sort {
-                Sort::Name => 0,
-                Sort::Date => std::fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos()),
-                Sort::Size => std::fs::metadata(p).map_or(0, |m| m.len() as u128),
-            };
-            (rank, name)
-        });
-        if descending {
-            files.reverse();
+        for list in [&mut folders, &mut files] {
+            list.sort_by_cached_key(|p| {
+                let name = SortKey(p.file_name().unwrap_or_default().to_string_lossy().into());
+                // Only the other orders need to ask about each file.
+                let rank = match sort {
+                    Sort::Name => 0,
+                    Sort::Date => std::fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos()),
+                    Sort::Size => std::fs::metadata(p).map_or(0, |m| m.len() as u128),
+                };
+                (rank, name)
+            });
+            if descending {
+                list.reverse();
+            }
         }
-        let index = files.iter().position(|p| *p == path).unwrap_or(0);
-        Ok(Folder { files, index })
+        // A folder starts at its first file, past any folders inside it.
+        let start = if files.is_empty() { 0 } else { folders.len() };
+        folders.append(&mut files);
+        let index = folders.iter().position(|p| *p == path).unwrap_or(start);
+        Ok(Folder {
+            files: folders,
+            index,
+        })
     }
 }
 

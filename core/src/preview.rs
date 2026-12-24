@@ -230,7 +230,7 @@ const QUICK_MIN: u32 = 1440;
 /// A screen-sized version of a picture, as fast as it can be had. The flag says
 /// it is all there is: the full load would show nothing more.
 pub fn quick(path: &Path) -> Result<(Image, bool), Error> {
-    if kind_of(path) == Some(MediaKind::Video) {
+    if !matches!(kind_of(path), MediaKind::Image) {
         return Err(failed("a video"));
     }
     let raw = is_raw(path);
@@ -309,7 +309,7 @@ const HEAD_BYTES: u64 = 256 * 1024;
 
 /// A picture no larger than `max` on its long side.
 pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
-    if kind_of(path) == Some(MediaKind::Video) {
+    if !matches!(kind_of(path), MediaKind::Image) {
         return Err(Error::Unsupported);
     }
     let max = max.clamp(16, 2048);

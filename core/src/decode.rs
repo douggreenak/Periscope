@@ -70,6 +70,9 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
 }
 
 fn decode_any(path: &Path) -> Result<Image, Error> {
+    if let Some(drawn) = crate::scene::draw(path) {
+        return drawn;
+    }
     let ext = extension(path);
     if ext == "svg" || ext == "svgz" {
         return svg(path);

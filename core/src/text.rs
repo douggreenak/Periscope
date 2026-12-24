@@ -1,0 +1,382 @@
+//! What is shown for files that are not pictures or media: text as it is, the
+//! contents of archives, office documents and folders, and the bytes of the rest.
+
+use std::fmt::Write;
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek};
+use std::path::Path;
+
+use quick_xml::events::Event;
+
+use crate::folder::{extension, natural_cmp};
+
+/// Text views slow to a crawl beyond this.
+const MAX_TEXT: usize = 1024 * 1024;
+const MAX_HEX: usize = 32 * 1024;
+const MAX_ENTRIES: usize = 5000;
+/// Most of an office document's XML is markup, so more of it is read.
+const MAX_XML: u64 = 32 * 1024 * 1024;
+
+/// The text to show for `path`. Never fails: says what went wrong instead.
+pub fn text(path: &Path) -> String {
+    std::panic::catch_unwind(|| read(path))
+        .unwrap_or_else(|_| Err(io::Error::other("the reader crashed")))
+        .unwrap_or_else(|e| format!("This file could not be read: {e}"))
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    if path.is_dir() {
+        return folder(path);
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let listed = match extension(path).as_str() {
+        "docx" | "odt" | "odp" | "ods" | "pptx" | "xlsx" => office(path).ok(),
+        "tar" => Some(tar(File::open(path)?)?),
+        "tgz" => Some(tar(flate2::read::GzDecoder::new(File::open(path)?))?),
+        "gz" if name.ends_with(".tar.gz") => {
+            Some(tar(flate2::read::GzDecoder::new(File::open(path)?))?)
+        }
+        _ => None,
+    };
+    if let Some(listed) = listed {
+        return Ok(listed);
+    }
+
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    // Devices and pipes would never end, or never begin.
+    if !file.metadata()?.is_file() {
+        return Ok("Not an ordinary file.".to_string());
+    }
+    let mut data = Vec::new();
+    (&file).take(MAX_TEXT as u64).read_to_end(&mut data)?;
+    if data.starts_with(b"PK\x03\x04") {
+        if let Ok(listing) = zip_listing(path) {
+            return Ok(listing);
+        }
+    }
+    let cut = size > data.len() as u64;
+    Ok(match decode(&data, cut) {
+        Some(mut text) => {
+            if cut {
+                let _ = write!(
+                    text,
+                    "\n\n… the first {} of {} shown.",
+                    bytes(MAX_TEXT as u64),
+                    bytes(size)
+                );
+            }
+            text
+        }
+        None => hex(&data, size),
+    })
+}
+
+/// `data` as text, if that is what it is.
+fn decode(data: &[u8], cut: bool) -> Option<String> {
+    let utf16 = |data: &[u8], little: bool| {
+        let units = data.chunks_exact(2).map(|c| {
+            if little {
+                u16::from_le_bytes([c[0], c[1]])
+            } else {
+                u16::from_be_bytes([c[0], c[1]])
+            }
+        });
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or('\u{fffd}'))
+            .collect()
+    };
+    match data {
+        [0xff, 0xfe, rest @ ..] => return Some(utf16(rest, true)),
+        [0xfe, 0xff, rest @ ..] => return Some(utf16(rest, false)),
+        _ => {}
+    }
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    // Control characters other than tabs, line ends, form feeds and escapes.
+    if data
+        .iter()
+        .any(|&b| b < 32 && !matches!(b, b'\t' | b'\n' | b'\r' | 12 | 27))
+    {
+        return None;
+    }
+    match std::str::from_utf8(data) {
+        Ok(text) => Some(text.to_string()),
+        // Cut in the middle of a character.
+        Err(e) if cut && e.error_len().is_none() => {
+            Some(String::from_utf8_lossy(&data[..e.valid_up_to()]).into_owned())
+        }
+        // An older single-byte encoding: read as Latin-1.
+        Err(_) => Some(data.iter().map(|&b| b as char).collect()),
+    }
+}
+
+fn bytes(n: u64) -> String {
+    match n {
+        0..1000 => format!("{n} bytes"),
+        1000..1_000_000 => format!("{:.1} kB", n as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", n as f64 / 1e6),
+        _ => format!("{:.2} GB", n as f64 / 1e9),
+    }
+}
+
+fn hex(data: &[u8], size: u64) -> String {
+    let shown = &data[..data.len().min(MAX_HEX)];
+    let mut out = format!("Binary file, {}\n\n", bytes(size));
+    for (row, line) in shown.chunks(16).enumerate() {
+        let _ = write!(out, "{:08x}  ", row * 16);
+        for i in 0..16 {
+            match line.get(i) {
+                Some(b) => {
+                    let _ = write!(out, "{b:02x} ");
+                }
+                None => out.push_str("   "),
+            }
+            if i == 7 {
+                out.push(' ');
+            }
+        }
+        out.push(' ');
+        out.extend(line.iter().map(|&b| {
+            if (32..127).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        }));
+        out.push('\n');
+    }
+    if size > shown.len() as u64 {
+        let _ = writeln!(out, "… the first {} shown.", bytes(shown.len() as u64));
+    }
+    out
+}
+
+/// Names and sizes, one to a line.
+fn listing(title: String, mut rows: Vec<(String, Option<u64>)>) -> String {
+    let total = rows.len();
+    rows.truncate(MAX_ENTRIES);
+    let mut out = format!("{title}\n\n");
+    for (name, size) in rows {
+        let size = size.map(bytes).unwrap_or_default();
+        let _ = writeln!(out, "{size:>10}  {name}");
+    }
+    if total > MAX_ENTRIES {
+        let _ = writeln!(out, "… and {} more.", total - MAX_ENTRIES);
+    }
+    out
+}
+
+fn folder(path: &Path) -> io::Result<String> {
+    let mut rows: Vec<(String, Option<u64>)> = std::fs::read_dir(path)?
+        .filter_map(Result::ok)
+        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            match e.metadata() {
+                Ok(m) if m.is_dir() => (format!("{name}/"), None),
+                m => (name, m.ok().map(|m| m.len())),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        a.1.is_some()
+            .cmp(&b.1.is_some())
+            .then_with(|| natural_cmp(&a.0, &b.0))
+    });
+    Ok(listing(format!("Folder, {} items", rows.len()), rows))
+}
+
+fn zip_listing(path: &Path) -> io::Result<String> {
+    let mut archive = zip::ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let count = archive.len();
+    let mut rows = Vec::new();
+    for i in 0..count.min(MAX_ENTRIES) {
+        // Raw: nothing is decompressed, and encrypted entries are listed too.
+        let entry = archive.by_index_raw(i)?;
+        let size = (!entry.is_dir()).then(|| entry.size());
+        let name = entry.name().map_or_else(|_| "?".into(), |n| n.into_owned());
+        rows.push((name, size));
+    }
+    let title = format!("Zip archive, {count} entries");
+    Ok(listing(title, rows))
+}
+
+fn tar(reader: impl Read) -> io::Result<String> {
+    let mut archive = tar::Archive::new(reader);
+    let mut rows = Vec::new();
+    // Reading stops here so that a huge compressed archive cannot stall.
+    let started = std::time::Instant::now();
+    let mut cut = false;
+    for entry in archive.entries()? {
+        let entry = entry?;
+        let size = entry.header().entry_type().is_file().then(|| entry.size());
+        rows.push((entry.path()?.to_string_lossy().into_owned(), size));
+        if rows.len() >= MAX_ENTRIES || started.elapsed().as_secs() >= 3 {
+            cut = true;
+            break;
+        }
+    }
+    let more = if cut { " or more" } else { "" };
+    Ok(listing(
+        format!("Tar archive, {}{more} entries", rows.len()),
+        rows,
+    ))
+}
+
+/// The words of a Word, Excel, PowerPoint or OpenDocument file.
+fn office(path: &Path) -> io::Result<String> {
+    let mut archive = zip::ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let ext = extension(path);
+    let mut parts: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| {
+            let in_folder =
+                |f: &str| n.starts_with(f) && n.ends_with(".xml") && !n.contains("/_rels/");
+            match ext.as_str() {
+                "docx" => *n == "word/document.xml",
+                "pptx" => in_folder("ppt/slides/"),
+                "xlsx" => *n == "xl/sharedStrings.xml" || in_folder("xl/worksheets/"),
+                _ => *n == "content.xml",
+            }
+        })
+        .map(|n| n.into_owned())
+        .collect();
+    parts.sort_by(|a, b| natural_cmp(a, b));
+    if parts.is_empty() {
+        return Err(io::Error::other("no text"));
+    }
+    let mut out = String::new();
+    // Excel keeps each distinct string once, and cells refer to it by number.
+    let mut shared = Vec::new();
+    // Headings only where there is more than one slide or sheet.
+    let several = parts
+        .iter()
+        .filter(|n| *n != "xl/sharedStrings.xml")
+        .count()
+        > 1;
+    for name in &parts {
+        let xml = entry(&mut archive, name, MAX_XML)?;
+        if name == "xl/sharedStrings.xml" {
+            shared = strings(&xml);
+            continue;
+        }
+        if several {
+            let _ = writeln!(out, "── {} ──", name.rsplit('/').next().unwrap_or(name));
+        }
+        words(&xml, &shared, &mut out);
+        out.push('\n');
+        if out.len() > MAX_TEXT {
+            break;
+        }
+    }
+    if out.len() > MAX_TEXT {
+        let mut end = MAX_TEXT;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push_str("\n… cut off here.");
+    }
+    Ok(out)
+}
+
+/// One entry of a zip, or its start.
+pub(crate) fn entry<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    archive.by_name(name)?.take(limit).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn reference(e: &quick_xml::events::BytesRef) -> Option<char> {
+    if let Ok(Some(c)) = e.resolve_char_ref() {
+        return Some(c);
+    }
+    match &**e {
+        b"amp" => Some('&'),
+        b"lt" => Some('<'),
+        b"gt" => Some('>'),
+        b"quot" => Some('"'),
+        b"apos" => Some('\''),
+        _ => None,
+    }
+}
+
+/// The entries of an Excel string table.
+fn strings(xml: &[u8]) -> Vec<String> {
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    let mut buffer = Vec::new();
+    let (mut all, mut one) = (Vec::new(), String::new());
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Text(t)) => one.push_str(&String::from_utf8_lossy(&t)),
+            Ok(Event::GeneralRef(r)) => one.extend(reference(&r)),
+            Ok(Event::End(e)) if e.local_name().as_ref() == b"si" => {
+                all.push(std::mem::take(&mut one))
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    all
+}
+
+/// The readable text of a document part, with its paragraphs and table cells.
+fn words(xml: &[u8], shared: &[String], out: &mut String) {
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    let mut buffer = Vec::new();
+    // Excel: whether the current cell holds a number into the string table.
+    let mut indexed = false;
+    let mut value = String::new();
+    while out.len() <= MAX_TEXT {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == b"c" => {
+                indexed = e
+                    .attributes()
+                    .flatten()
+                    .any(|a| a.key.as_ref() == b"t" && a.value.as_ref() == b"s");
+                value.clear();
+            }
+            Ok(Event::Text(t)) => value.push_str(&String::from_utf8_lossy(&t)),
+            Ok(Event::GeneralRef(r)) => value.extend(reference(&r)),
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                b"tab" => value.push('\t'),
+                b"br" | b"line-break" => value.push('\n'),
+                b"s" => value.push(' '),
+                _ => {}
+            },
+            Ok(Event::End(e)) => {
+                match e.local_name().as_ref() {
+                    b"v" if indexed => {
+                        let at: Option<usize> = value.trim().parse().ok();
+                        value = at.and_then(|i| shared.get(i)).cloned().unwrap_or_default();
+                    }
+                    // Formulas are not what the sheet shows.
+                    b"f" => value.clear(),
+                    b"c" | b"table-cell" => value.push('\t'),
+                    b"p" | b"h" | b"row" | b"table-row" => value.push('\n'),
+                    _ => {}
+                }
+                // Excel's values wait for the end of their cell; the rest
+                // goes straight out.
+                if !indexed || matches!(e.local_name().as_ref(), b"c") {
+                    out.push_str(&value);
+                    value.clear();
+                    indexed = false;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+}

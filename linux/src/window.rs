@@ -1,15 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind};
+use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind, Scene};
 
 use crate::browser::Browser;
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Turn};
 use crate::settings::{sort_from_name, sort_name, Settings};
 use crate::update;
 
@@ -25,6 +25,8 @@ const FLIP_BEHIND: isize = 4;
 const FLIP_PAUSE: Duration = Duration::from_millis(150);
 /// How long a slideshow shows each picture.
 const SLIDE: Duration = Duration::from_secs(4);
+/// The long side of a drawn PDF page.
+const PAGE: u32 = 2400;
 /// Changes to a folder often come in bursts; wait for them to settle.
 const SETTLE: Duration = Duration::from_millis(300);
 
@@ -34,6 +36,21 @@ pub struct Viewer {
     stack: gtk::Stack,
     canvas: Canvas,
     video: gtk::Video,
+    audio: gtk::MediaControls,
+    /// Opens the folder being looked at.
+    enter: gtk::Button,
+    text: gtk::TextView,
+    /// The page buttons of a PDF.
+    pager: gtk::Box,
+    page_label: gtk::Label,
+    /// The model or PDF on screen, and how it is being looked at.
+    scene: RefCell<Option<Arc<Mutex<Scene>>>>,
+    page: Cell<usize>,
+    pages: Cell<usize>,
+    /// Yaw, pitch and zoom of a model.
+    view: Cell<(f32, f32, f32)>,
+    drawing: Cell<bool>,
+    redraw: Cell<bool>,
     status: adw::StatusPage,
     toasts: adw::ToastOverlay,
     browser: Browser,
@@ -95,6 +112,7 @@ impl Viewer {
         ));
         header.pack_start(&button("go-next-symbolic", "Next (→)", "win.next"));
         header.pack_start(&button("view-grid-symbolic", "Grid (G)", "win.grid"));
+        header.pack_start(&button("go-up-symbolic", "Folder Above (Alt+↑)", "win.up"));
 
         let section = |items: &[(&str, &str)]| {
             let section = gio::Menu::new();
@@ -115,7 +133,11 @@ impl Viewer {
         );
         menu.append_section(
             None,
-            &section(&[("Thumbnails", "win.thumbnails"), ("Details", "win.details")]),
+            &section(&[
+                ("Thumbnails", "win.thumbnails"),
+                ("Details", "win.details"),
+                ("Photos and Videos Only", "win.media-only"),
+            ]),
         );
         let sorting = gio::Menu::new();
         sorting.append_section(
@@ -169,13 +191,59 @@ impl Viewer {
         let canvas = Canvas::default();
         let video = gtk::Video::new();
         video.set_autoplay(true);
+        canvas.add_css_class("stage");
+        video.add_css_class("stage");
         let status = adw::StatusPage::new();
+        let audio = gtk::MediaControls::new(gtk::MediaStream::NONE);
+        audio.set_width_request(420);
+        audio.set_halign(gtk::Align::Center);
+        let enter = gtk::Button::with_label("Open");
+        enter.add_css_class("pill");
+        enter.set_halign(gtk::Align::Center);
+        enter.set_action_name(Some("win.enter"));
+        let below = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        below.append(&audio);
+        below.append(&enter);
+        status.set_child(Some(&below));
+        let text = gtk::TextView::new();
+        text.set_editable(false);
+        text.set_cursor_visible(false);
+        text.set_monospace(true);
+        text.set_left_margin(16);
+        text.set_right_margin(16);
+        text.set_top_margin(12);
+        text.set_bottom_margin(12);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_child(Some(&text));
+        let pager = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        pager.add_css_class("osd");
+        pager.add_css_class("toolbar");
+        pager.set_halign(gtk::Align::Center);
+        pager.set_valign(gtk::Align::End);
+        pager.set_margin_bottom(16);
+        pager.set_visible(false);
+        let page_label = gtk::Label::new(None);
+        pager.append(&button(
+            "go-previous-symbolic",
+            "Previous Page (Page Up)",
+            "win.page-back",
+        ));
+        pager.append(&page_label);
+        pager.append(&button(
+            "go-next-symbolic",
+            "Next Page (Page Down)",
+            "win.page",
+        ));
         let stack = gtk::Stack::new();
+        stack.add_named(&scroller, Some("text"));
         stack.add_named(&status, Some("status"));
         stack.add_named(&canvas, Some("picture"));
         stack.add_named(&video, Some("video"));
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&stack));
+        let paged = gtk::Overlay::new();
+        paged.set_child(Some(&stack));
+        paged.add_overlay(&pager);
+        toasts.set_child(Some(&paged));
 
         let details = adw::PreferencesPage::new();
         let split = adw::OverlaySplitView::new();
@@ -255,6 +323,17 @@ impl Viewer {
             stack,
             canvas,
             video,
+            audio,
+            enter,
+            text,
+            pager,
+            page_label,
+            scene: RefCell::default(),
+            page: Cell::new(0),
+            pages: Cell::new(0),
+            view: Cell::new((0.0, 0.0, 1.0)),
+            drawing: Cell::new(false),
+            redraw: Cell::new(false),
             status,
             toasts,
             browser,
@@ -323,7 +402,8 @@ impl Viewer {
                 } else {
                     self.show();
                     if path.is_dir() {
-                        self.status.set_title("No Pictures in This Folder");
+                        self.status.set_title("Empty Folder");
+                        self.set_action_enabled("up", true);
                     }
                 }
             }
@@ -333,7 +413,12 @@ impl Viewer {
 
     fn list(&self, path: &Path) -> std::io::Result<Folder> {
         let settings = self.settings.borrow();
-        Folder::open_sorted(path, settings.sort, settings.descending)
+        Folder::open_sorted(
+            path,
+            settings.sort,
+            settings.descending,
+            settings.media_only,
+        )
     }
 
     /// Follows files being added to and removed from the folder.
@@ -467,12 +552,37 @@ impl Viewer {
         self.stack.visible_child_name().as_deref() == Some("grid")
     }
 
+    /// Opens the folder above, on the one just left.
+    fn up(self: &Rc<Self>) {
+        let Some(here) = self.folder.borrow().as_ref().map(|(d, _)| d.clone()) else {
+            return;
+        };
+        let Some(above) = here.parent() else {
+            return;
+        };
+        self.open(above);
+        let at = self.files.borrow().iter().position(|f| *f == here);
+        if let Some(at) = at {
+            self.index.set(at);
+            self.browser.select(at);
+            self.update_title();
+        }
+    }
+
+    /// Goes into the current file, if it is a folder.
+    fn enter(self: &Rc<Self>) {
+        if let Some(folder) = self.current().filter(|p| p.is_dir()) {
+            self.open(&folder);
+        }
+    }
+
     fn enter_grid(&self) {
         if self.files.borrow().is_empty() {
             return;
         }
         self.stop_slideshow();
         self.stop_video();
+        self.close_scene();
         self.loader.read_ahead([]);
         self.browser.strip.set_visible(false);
         self.stack.set_visible_child_name("grid");
@@ -485,6 +595,10 @@ impl Viewer {
     fn leave_grid(self: &Rc<Self>, index: usize) {
         self.index
             .set(index.min(self.files.borrow().len().saturating_sub(1)));
+        if self.current().is_some_and(|p| p.is_dir()) {
+            self.enter();
+            return;
+        }
         // The last picture viewed must not flash up while this one loads.
         self.canvas.show_picture(None);
         self.stack.set_visible_child_name("picture");
@@ -524,7 +638,7 @@ impl Viewer {
                 return glib::ControlFlow::Break;
             };
             // A video plays to its end before the show moves on.
-            let playing = v.video.media_stream().is_some_and(|s| s.is_playing());
+            let playing = v.media().is_some_and(|s| s.is_playing());
             if !playing {
                 v.step(1);
             }
@@ -544,7 +658,11 @@ impl Viewer {
                 .unwrap_or_default()
                 .to_string()
         };
-        let (name, extension) = (text(path.file_stem()), text(path.extension()));
+        let (name, extension) = if path.is_dir() {
+            (text(path.file_name()), String::new())
+        } else {
+            (text(path.file_stem()), text(path.extension()))
+        };
         let entry = gtk::Entry::new();
         entry.set_text(&name);
         entry.set_activates_default(true);
@@ -603,6 +721,8 @@ impl Viewer {
             ("← →", "Previous, next"),
             ("Home, End", "First, last"),
             ("G", "Grid of thumbnails"),
+            ("Enter, Alt+↑", "Open folder, go up"),
+            ("Page Up, Page Down", "Turn PDF pages"),
             ("+ −, mouse wheel", "Zoom"),
             ("0, 1", "Fit window, actual size"),
             ("R, Shift+R", "Rotate"),
@@ -638,7 +758,7 @@ impl Viewer {
     }
 
     fn seek(&self, seconds: i64) {
-        if let Some(stream) = self.video.media_stream() {
+        if let Some(stream) = self.media() {
             let to = (stream.timestamp() + seconds * 1_000_000).clamp(0, stream.duration().max(0));
             stream.seek(to);
         }
@@ -667,7 +787,27 @@ impl Viewer {
         }
     }
 
+    /// What is playing, video or sound.
+    fn media(&self) -> Option<gtk::MediaStream> {
+        self.video
+            .media_stream()
+            .or_else(|| self.audio.media_stream())
+    }
+
+    /// A file without a picture: its icon and name.
+    fn show_card(&self, icon: &str, path: &Path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.status.set_icon_name(Some(icon));
+        self.status.set_title(&glib::markup_escape_text(&name));
+        self.status.set_description(None);
+        self.audio.set_visible(false);
+        self.enter.set_visible(path.is_dir());
+        self.stack.set_visible_child_name("status");
+    }
+
     fn show_empty(&self) {
+        self.audio.set_visible(false);
+        self.enter.set_visible(false);
         self.status.set_icon_name(Some("image-x-generic-symbolic"));
         self.status.set_title("No Picture Open");
         self.status
@@ -692,11 +832,16 @@ impl Viewer {
             "open-with",
             "grid",
             "slideshow",
+            "up",
         ] {
-            if let Some(a) = self.window.lookup_action(name) {
-                if let Some(a) = a.downcast_ref::<gio::SimpleAction>() {
-                    a.set_enabled(enabled);
-                }
+            self.set_action_enabled(name, enabled);
+        }
+    }
+
+    fn set_action_enabled(&self, name: &str, enabled: bool) {
+        if let Some(a) = self.window.lookup_action(name) {
+            if let Some(a) = a.downcast_ref::<gio::SimpleAction>() {
+                a.set_enabled(enabled);
             }
         }
     }
@@ -706,9 +851,15 @@ impl Viewer {
             stream.pause();
         }
         self.video.set_media_stream(gtk::MediaStream::NONE);
+        if let Some(stream) = self.audio.media_stream() {
+            stream.pause();
+        }
+        self.audio.set_media_stream(gtk::MediaStream::NONE);
     }
 
     fn show_error(&self, why: &str) {
+        self.audio.set_visible(false);
+        self.enter.set_visible(false);
         self.status.set_icon_name(Some("dialog-warning-symbolic"));
         self.status.set_title("Cannot Show This File");
         self.status
@@ -727,6 +878,7 @@ impl Viewer {
             waiting.remove();
         }
         self.stop_video();
+        self.close_scene();
         let thumbnails = self.settings.borrow().thumbnails;
         self.browser.strip.set_visible(thumbnails);
         // Nothing but the pictures coming up should compete with this one.
@@ -743,9 +895,19 @@ impl Viewer {
         self.browser.select(self.index.get());
         self.read_ahead();
 
-        if kind_of(&path) == Some(MediaKind::Video) {
+        let kind = kind_of(&path);
+        if kind == MediaKind::Video {
             self.canvas.show_picture(None);
             self.stack.set_visible_child_name("picture");
+            self.shown.set(generation);
+        } else if kind != MediaKind::Image {
+            self.canvas.show_picture(None);
+            let icon = match kind {
+                MediaKind::Audio => "audio-x-generic-symbolic",
+                MediaKind::Folder => "folder-symbolic",
+                _ => "text-x-generic-symbolic",
+            };
+            self.show_card(icon, &path);
             self.shown.set(generation);
         } else if let Some((picture, complete)) = self.loader.quick_ready(&path) {
             self.show_quick(picture, complete, generation);
@@ -804,15 +966,173 @@ impl Viewer {
             return;
         };
         self.show_details();
-        if kind_of(&path) == Some(MediaKind::Video) {
-            self.play(&path, generation);
+        match kind_of(&path) {
+            MediaKind::Video => self.play(&path, generation),
+            MediaKind::Audio => self.play_audio(&path, generation),
+            MediaKind::Text => self.show_text(path, generation),
+            MediaKind::Folder => {}
+            MediaKind::Image => {
+                if is_scene(&path) {
+                    self.open_scene(path, generation);
+                } else if !matches!(self.loader.quick_ready(&path), Some((_, true))) {
+                    self.load_full(generation);
+                }
+                self.prefetch();
+            }
+        }
+    }
+
+    fn play_audio(self: &Rc<Self>, path: &Path, generation: u64) {
+        let media = self.media_file(path, generation);
+        self.audio.set_media_stream(Some(&media));
+        self.audio.set_visible(true);
+        media.play();
+        self.update_title();
+    }
+
+    fn show_text(self: &Rc<Self>, path: PathBuf, generation: u64) {
+        let viewer = self.clone();
+        glib::spawn_future_local(async move {
+            let text = gio::spawn_blocking(move || periscope_core::text(&path)).await;
+            if viewer.generation.get() != generation || viewer.in_grid() {
+                return;
+            }
+            viewer
+                .text
+                .buffer()
+                .set_text(&text.unwrap_or_default().replace('\0', ""));
+            let start = viewer.text.buffer().start_iter();
+            viewer.text.buffer().place_cursor(&start);
+            viewer.stack.set_visible_child_name("text");
+            // Back to the top left, whatever the last file was scrolled to.
+            for adjustment in [viewer.text.hadjustment(), viewer.text.vadjustment()] {
+                adjustment.into_iter().for_each(|a| a.set_value(0.0));
+            }
+            viewer.text.grab_focus();
+        });
+    }
+
+    fn close_scene(&self) {
+        self.scene.take();
+        self.pages.set(0);
+        self.pager.set_visible(false);
+        self.redraw.set(false);
+    }
+
+    /// Opens a model or PDF, so that it can be turned or paged through.
+    fn open_scene(self: &Rc<Self>, path: PathBuf, generation: u64) {
+        let viewer = self.clone();
+        glib::spawn_future_local(async move {
+            let opened =
+                gio::spawn_blocking(move || Scene::open(&path).map(|scene| (scene.pages(), scene)))
+                    .await;
+            // The picture of it says what is wrong, if anything.
+            let Ok(Ok((pages, scene))) = opened else {
+                return;
+            };
+            if viewer.generation.get() != generation || viewer.in_grid() {
+                return;
+            }
+            viewer.scene.replace(Some(Arc::new(Mutex::new(scene))));
+            viewer.page.set(0);
+            viewer.pages.set(pages);
+            viewer.view.set((0.6, 0.5, 1.0));
+            if pages > 1 {
+                viewer.pager.set_visible(true);
+                viewer.page_label.set_text(&format!("1 of {pages}"));
+            }
+            if pages == 0 {
+                viewer.turn_with_mouse();
+                // A picture still on its way would undo the turning.
+                viewer.sharp.set(generation);
+                viewer.draw_model();
+            }
+        });
+    }
+
+    fn turn_with_mouse(self: &Rc<Self>) {
+        let viewer = Rc::downgrade(self);
+        self.canvas.set_orbit(move |turn| {
+            let Some(v) = viewer.upgrade() else {
+                return;
+            };
+            let (yaw, pitch, zoom) = v.view.get();
+            v.view.set(match turn {
+                Turn::Drag(x, y) => (
+                    yaw + x as f32 * 0.01,
+                    (pitch + y as f32 * 0.01).clamp(-1.57, 1.57),
+                    zoom,
+                ),
+                Turn::Zoom(by) => (yaw, pitch, (zoom * by as f32).clamp(0.05, 50.0)),
+                Turn::Reset => (0.6, 0.5, 1.0),
+            });
+            v.draw_model();
+        });
+    }
+
+    /// Draws the model as now viewed; changes made meanwhile are drawn next.
+    fn draw_model(self: &Rc<Self>) {
+        let Some(scene) = self.scene.borrow().clone() else {
+            return;
+        };
+        if self.drawing.replace(true) {
+            self.redraw.set(true);
             return;
         }
-        match self.loader.quick_ready(&path) {
-            Some((_, true)) => {}
-            _ => self.load_full(generation),
+        let (yaw, pitch, zoom) = self.view.get();
+        let scale = self.canvas.scale_factor();
+        let (width, height) = (
+            (self.canvas.width() * scale).max(640) as u32,
+            (self.canvas.height() * scale).max(480) as u32,
+        );
+        let generation = self.generation.get();
+        let viewer = self.clone();
+        glib::spawn_future_local(async move {
+            let drawn = gio::spawn_blocking(move || {
+                let scene = scene.lock().unwrap_or_else(|e| e.into_inner());
+                scene.view(yaw, pitch, zoom, width, height)
+            })
+            .await;
+            viewer.drawing.set(false);
+            if viewer.generation.get() == generation {
+                if let Ok(Ok(picture)) = drawn {
+                    viewer.canvas.set_frame(texture(&Arc::new(picture), 0));
+                    viewer.stack.set_visible_child_name("picture");
+                }
+            }
+            if viewer.redraw.replace(false) {
+                viewer.draw_model();
+            }
+        });
+    }
+
+    fn turn_page(self: &Rc<Self>, by: isize) {
+        let pages = self.pages.get();
+        let Some(scene) = self.scene.borrow().clone().filter(|_| pages > 1) else {
+            return;
+        };
+        let page = self.page.get().saturating_add_signed(by).min(pages - 1);
+        if page == self.page.replace(page) {
+            return;
         }
-        self.prefetch();
+        self.page_label
+            .set_text(&format!("{} of {pages}", page + 1));
+        let generation = self.generation.get();
+        let viewer = self.clone();
+        glib::spawn_future_local(async move {
+            let drawn = gio::spawn_blocking(move || {
+                let scene = scene.lock().unwrap_or_else(|e| e.into_inner());
+                scene.page(page, PAGE)
+            })
+            .await;
+            if viewer.generation.get() != generation || viewer.page.get() != page {
+                return;
+            }
+            match drawn {
+                Ok(Ok(picture)) => viewer.canvas.show_preview(texture(&Arc::new(picture), 0)),
+                _ => viewer.toast("That page could not be drawn"),
+            }
+        });
     }
 
     fn load_full(self: &Rc<Self>, generation: u64) {
@@ -841,7 +1161,7 @@ impl Viewer {
         });
     }
 
-    fn play(self: &Rc<Self>, path: &Path, generation: u64) {
+    fn media_file(self: &Rc<Self>, path: &Path, generation: u64) -> gtk::MediaFile {
         let media = gtk::MediaFile::for_filename(path);
         let viewer = Rc::downgrade(self);
         media.connect_error_notify(move |m| {
@@ -853,6 +1173,11 @@ impl Viewer {
         });
         media.set_muted(self.video_muted.get());
         media.set_loop(self.video_loop.get());
+        media
+    }
+
+    fn play(self: &Rc<Self>, path: &Path, generation: u64) {
+        let media = self.media_file(path, generation);
         self.video.set_media_stream(Some(&media));
         self.stack.set_visible_child_name("video");
         self.update_title();
@@ -871,7 +1196,7 @@ impl Viewer {
         let order = (0..=FLIP_AHEAD).chain((1..=FLIP_BEHIND).map(|d| -d));
         let wanted: Vec<PathBuf> = order
             .map(|distance| (at + distance * way).rem_euclid(len) as usize)
-            .filter(|&i| seen.insert(i) && kind_of(&files[i]) != Some(MediaKind::Video))
+            .filter(|&i| seen.insert(i) && kind_of(&files[i]) == MediaKind::Image)
             .map(|i| files[i].clone())
             .collect();
         self.loader.read_ahead(wanted);
@@ -962,8 +1287,7 @@ impl Viewer {
         for distance in order.filter(|_| len > 1) {
             let path = &files[(at + distance * way).rem_euclid(len) as usize];
             let current = &files[at as usize];
-            if path != current && kind_of(path) != Some(MediaKind::Video) && !wanted.contains(path)
-            {
+            if path != current && kind_of(path) == MediaKind::Image && !wanted.contains(path) {
                 wanted.push(path.clone());
             }
         }
@@ -1037,6 +1361,26 @@ impl Viewer {
         self.add_action("open", |v| v.choose_file());
         self.add_action("previous", |v| v.step(-1));
         self.add_action("next", |v| v.step(1));
+        self.add_action("up", |v| v.up());
+        self.add_action("enter", |v| v.enter());
+        self.add_action("page", |v| v.turn_page(1));
+        self.add_action("page-back", |v| v.turn_page(-1));
+        let media_only = gio::SimpleAction::new_stateful(
+            "media-only",
+            None,
+            &self.settings.borrow().media_only.to_variant(),
+        );
+        let viewer = Rc::downgrade(self);
+        media_only.connect_activate(move |action, _| {
+            if let Some(v) = viewer.upgrade() {
+                let only = !v.settings.borrow().media_only;
+                action.set_state(&only.to_variant());
+                v.settings.borrow_mut().media_only = only;
+                v.save_settings();
+                v.refresh(None);
+            }
+        });
+        self.window.add_action(&media_only);
         self.add_action("first", |v| v.go(0));
         self.add_action("last", |v| v.go(v.files.borrow().len().saturating_sub(1)));
         self.add_action("fit", |v| v.canvas.fit());
@@ -1059,7 +1403,7 @@ impl Viewer {
         self.add_action("seek", |v| v.seek(5));
         self.add_action("mute", |v| {
             v.video_muted.set(!v.video_muted.get());
-            if let Some(stream) = v.video.media_stream() {
+            if let Some(stream) = v.media() {
                 stream.set_muted(v.video_muted.get());
             }
             v.toast(if v.video_muted.get() {
@@ -1070,7 +1414,7 @@ impl Viewer {
         });
         self.add_action("loop", |v| {
             v.video_loop.set(!v.video_loop.get());
-            if let Some(stream) = v.video.media_stream() {
+            if let Some(stream) = v.media() {
                 stream.set_loop(v.video_loop.get());
             }
             v.toast(if v.video_loop.get() {
@@ -1171,6 +1515,11 @@ impl Viewer {
             }
             let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
+            if alt && key == Key::Up {
+                let _ = WidgetExt::activate_action(&v.window, "win.up", None);
+                return glib::Propagation::Stop;
+            }
             // In the grid the arrows, Enter and Space move about it.
             if v.in_grid() {
                 let action = match key {
@@ -1191,6 +1540,19 @@ impl Viewer {
                 let _ = WidgetExt::activate_action(&v.window, &format!("win.{action}"), None);
                 return glib::Propagation::Stop;
             }
+            // Text scrolls and copies for itself.
+            if v.stack.visible_child_name().as_deref() == Some("text") {
+                let copying = ctrl && key == Key::c && v.text.buffer().has_selection();
+                if copying
+                    || matches!(
+                        key,
+                        Key::Up | Key::Down | Key::Page_Up | Key::Page_Down | Key::Home | Key::End
+                    )
+                {
+                    return glib::Propagation::Proceed;
+                }
+            }
+            let paged = v.pages.get() > 1;
             let action = match key {
                 Key::o if ctrl => "open",
                 Key::c if ctrl => "copy",
@@ -1203,9 +1565,12 @@ impl Viewer {
                 }
                 Key::Left if shift && v.video.media_stream().is_some() => "seek-back",
                 Key::Right if shift && v.video.media_stream().is_some() => "seek",
+                Key::Page_Up | Key::Up if paged => "page-back",
+                Key::Page_Down | Key::Down if paged => "page",
+                Key::Return | Key::KP_Enter => "enter",
                 Key::Left | Key::Page_Up | Key::BackSpace => "previous",
                 Key::Right | Key::Page_Down => "next",
-                Key::space => match v.video.media_stream() {
+                Key::space => match v.media() {
                     Some(stream) => {
                         stream.set_playing(!stream.is_playing());
                         return glib::Propagation::Stop;
@@ -1280,6 +1645,15 @@ impl Viewer {
         });
         self.canvas.add_controller(double);
     }
+}
+
+/// A model or PDF, which stays open after its first picture.
+fn is_scene(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["stl", "obj", "3mf", "pdf"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 /// Runs off the main thread. Formats the core cannot read go to the system's

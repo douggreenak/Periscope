@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::Frame;
 
-use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, Package, PixelOrder, Sort, Update};
+use crate::{kind_of, Error, Folder, Image, Loader, Package, PixelOrder, Scene, Sort, Update};
 
 pub struct PsFolder {
     paths: Vec<CString>,
@@ -28,22 +28,24 @@ unsafe fn to_path<'a>(path: *const c_char) -> Option<&'a Path> {
 
 #[no_mangle]
 pub unsafe extern "C" fn ps_folder_open(path: *const c_char) -> *mut PsFolder {
-    ps_folder_open_sorted(path, 0, 0)
+    ps_folder_open_sorted(path, 0, 0, 0)
 }
 
-/// `sort`: 0 = name, 1 = date changed, 2 = size.
+/// `sort`: 0 = name, 1 = date changed, 2 = size. `media_only` keeps just
+/// photos and videos.
 #[no_mangle]
 pub unsafe extern "C" fn ps_folder_open_sorted(
     path: *const c_char,
     sort: i32,
     descending: i32,
+    media_only: i32,
 ) -> *mut PsFolder {
     let sort = match sort {
         1 => Sort::Date,
         2 => Sort::Size,
         _ => Sort::Name,
     };
-    let open = |p| Folder::open_sorted(p, sort, descending != 0).ok();
+    let open = |p| Folder::open_sorted(p, sort, descending != 0, media_only != 0).ok();
     let Some(folder) = to_path(path).and_then(open) else {
         return ptr::null_mut();
     };
@@ -86,13 +88,88 @@ pub unsafe extern "C" fn ps_folder_free(folder: *mut PsFolder) {
     }
 }
 
-/// 0 = not media, 1 = image, 2 = video.
+/// 1 = picture, 2 = video, 3 = audio, 4 = text, 5 = folder; 0 = bad path.
 #[no_mangle]
 pub unsafe extern "C" fn ps_kind(path: *const c_char) -> i32 {
-    match to_path(path).and_then(kind_of) {
-        Some(MediaKind::Image) => 1,
-        Some(MediaKind::Video) => 2,
-        None => 0,
+    to_path(path).map_or(0, |p| kind_of(p) as i32)
+}
+
+/// What to show for a text file or anything with no better view. Blocks. Free
+/// with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_text(path: *const c_char) -> *mut c_char {
+    let Some(path) = to_path(path) else {
+        return ptr::null_mut();
+    };
+    c_text(crate::text(path))
+}
+
+/// Opens a model or a PDF to draw on demand; null if it is neither or is
+/// damaged. Blocks. Use from one thread at a time.
+#[no_mangle]
+pub unsafe extern "C" fn ps_scene_open(path: *const c_char) -> *mut Scene {
+    to_path(path)
+        .and_then(|p| Scene::open(p).ok())
+        .map_or(ptr::null_mut(), |s| Box::into_raw(Box::new(s)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_scene_free(scene: *mut Scene) {
+    if !scene.is_null() {
+        drop(Box::from_raw(scene));
+    }
+}
+
+/// Pages in a PDF; 0 for a model.
+#[no_mangle]
+pub unsafe extern "C" fn ps_scene_pages(scene: *const Scene) -> usize {
+    scene.as_ref().map_or(0, Scene::pages)
+}
+
+/// Turns picture pixels to the order asked for.
+fn scene_image(result: Result<Image, Error>, bgra: i32) -> *mut PsImage {
+    let Ok(mut image) = result else {
+        return ptr::null_mut();
+    };
+    if bgra != 0 {
+        for frame in &mut image.frames {
+            for pixel in frame.pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+    }
+    unsafe { give(Arc::new(image)) }
+}
+
+/// A PDF page, `long` pixels on its long side.
+#[no_mangle]
+pub unsafe extern "C" fn ps_scene_page(
+    scene: *const Scene,
+    index: usize,
+    long: u32,
+    bgra: i32,
+) -> *mut PsImage {
+    match scene.as_ref() {
+        Some(scene) => scene_image(scene.page(index, long), bgra),
+        None => ptr::null_mut(),
+    }
+}
+
+/// A model turned by `yaw` and `pitch` (radians) on a transparent background;
+/// `zoom` 1 fits it.
+#[no_mangle]
+pub unsafe extern "C" fn ps_scene_view(
+    scene: *const Scene,
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    width: u32,
+    height: u32,
+    bgra: i32,
+) -> *mut PsImage {
+    match scene.as_ref() {
+        Some(scene) => scene_image(scene.view(yaw, pitch, zoom, width, height), bgra),
+        None => ptr::null_mut(),
     }
 }
 

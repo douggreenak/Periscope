@@ -26,7 +26,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 zune-core = "0.5"
 zune-jpeg = "0.5"
+hayro = "0.10"
+quick-xml = "0.38"
+tar = "0.4.47"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+flate2 = "1.1.11"
 
 [dev-dependencies]
 moxcms = "0.9"
 tempfile = "3.27.0"
+zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -9,18 +9,35 @@ typedef struct PsFolder PsFolder;
 typedef struct PsLoader PsLoader;
 typedef struct PsImage PsImage;
 
-/* Lists the media next to `path` (a file or folder). NULL if it cannot be read. */
+/* Lists the folders and files next to `path` (a file or folder). NULL if it
+   cannot be read. */
 PsFolder *ps_folder_open(const char *path);
 /* sort: 0 = name, 1 = date changed, 2 = size. */
-PsFolder *ps_folder_open_sorted(const char *path, int32_t sort, int32_t descending);
+PsFolder *ps_folder_open_sorted(const char *path, int32_t sort, int32_t descending,
+                                int32_t media_only);
 size_t ps_folder_count(const PsFolder *folder);
 size_t ps_folder_index(const PsFolder *folder);
 /* Valid until the folder is freed. */
 const char *ps_folder_path(const PsFolder *folder, size_t i);
 void ps_folder_free(PsFolder *folder);
 
-/* 0 = not media, 1 = image, 2 = video. */
+/* 1 = picture, 2 = video, 3 = audio, 4 = text, 5 = folder; 0 = bad path. */
 int32_t ps_kind(const char *path);
+/* What to show for kind 4 or 5. Blocks. Free with ps_string_free. */
+char *ps_text(const char *path);
+
+/* A 3D model or PDF held open. NULL if it is neither or is damaged. One thread
+   at a time. */
+typedef struct PsScene PsScene;
+PsScene *ps_scene_open(const char *path);
+void ps_scene_free(PsScene *scene);
+/* Pages in a PDF; 0 for a model. */
+size_t ps_scene_pages(const PsScene *scene);
+/* A PDF page, `long_side` pixels on its long side. */
+PsImage *ps_scene_page(const PsScene *scene, size_t index, uint32_t long_side, int32_t bgra);
+/* A model turned by yaw and pitch (radians), transparent around it; zoom 1 fits. */
+PsImage *ps_scene_view(const PsScene *scene, float yaw, float pitch, float zoom,
+                       uint32_t width, uint32_t height, int32_t bgra);
 
 /* bgra != 0 gives BGRA pixels, otherwise RGBA. Alpha is premultiplied. */
 PsLoader *ps_loader_new(int32_t bgra);

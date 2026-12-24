@@ -1,8 +1,10 @@
+use std::io::Write;
 use std::path::Path;
 
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
 use periscope_core::{
-    decode, info, natural_cmp, quick_picture, thumbnail, Error, Folder, Loader, PixelOrder, Sort,
+    decode, info, kind_of, natural_cmp, quick_picture, text, thumbnail, Error, Folder, Loader,
+    MediaKind, PixelOrder, Scene, Sort,
 };
 
 fn solid(w: u32, h: u32, colour: [u8; 4]) -> RgbaImage {
@@ -26,20 +28,279 @@ fn names_sort_like_a_person_would() {
     );
 }
 
-#[test]
-fn folder_lists_only_media_and_starts_on_the_opened_file() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["b10.jpg", "b9.png", "notes.txt", ".hidden.jpg", "clip.mkv"] {
-        std::fs::write(dir.path().join(name), b"x").unwrap();
-    }
-    let folder = Folder::open(&dir.path().join("b10.jpg")).unwrap();
-    let names: Vec<_> = folder
+fn names_in(folder: &Folder) -> Vec<&str> {
+    folder
         .files
         .iter()
         .map(|p| p.file_name().unwrap().to_str().unwrap())
-        .collect();
-    assert_eq!(names, ["b9.png", "b10.jpg", "clip.mkv"]);
-    assert_eq!(folder.index, 1);
+        .collect()
+}
+
+#[test]
+fn folder_lists_everything_and_starts_on_the_opened_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "b10.jpg",
+        "b9.png",
+        "notes.txt",
+        ".hidden.jpg",
+        "clip.mkv",
+        "b9.xmp",
+        "b10.jpg.xmp",
+        "alone.xmp",
+    ] {
+        std::fs::write(dir.path().join(name), b"x").unwrap();
+    }
+    std::fs::create_dir(dir.path().join("zoo")).unwrap();
+    let folder = Folder::open(&dir.path().join("b10.jpg")).unwrap();
+    // Folders first; settings files beside a photo stay out of the way.
+    assert_eq!(
+        names_in(&folder),
+        [
+            "zoo",
+            "alone.xmp",
+            "b9.png",
+            "b10.jpg",
+            "clip.mkv",
+            "notes.txt"
+        ]
+    );
+    assert_eq!(folder.index, 3);
+
+    // Opening the folder itself starts on the first file, not a folder.
+    assert_eq!(Folder::open(dir.path()).unwrap().index, 1);
+
+    let media = Folder::open_sorted(dir.path(), Sort::Name, false, true).unwrap();
+    assert_eq!(names_in(&media), ["b9.png", "b10.jpg", "clip.mkv"]);
+
+    // A settings file asked for by name is shown.
+    let asked = Folder::open(&dir.path().join("b9.xmp")).unwrap();
+    assert_eq!(names_in(&asked)[asked.index], "b9.xmp");
+}
+
+#[test]
+fn files_are_sorted_into_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ts = dir.path().join("code.ts");
+    std::fs::write(&ts, "const a = 1;").unwrap();
+    for (name, kind) in [
+        ("a.JPG", MediaKind::Image),
+        ("part.stl", MediaKind::Image),
+        ("paper.pdf", MediaKind::Image),
+        ("song.flac", MediaKind::Audio),
+        ("clip.mp4", MediaKind::Video),
+        ("Makefile", MediaKind::Text),
+        ("thing.bin", MediaKind::Text),
+    ] {
+        assert_eq!(kind_of(Path::new(name)), kind, "{name}");
+    }
+    assert_eq!(kind_of(&ts), MediaKind::Text);
+    assert_eq!(kind_of(dir.path()), MediaKind::Folder);
+}
+
+#[test]
+fn text_is_read_and_binary_is_dumped() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, data: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        text(&path)
+    };
+    assert_eq!(write("a.txt", "héllo\n".as_bytes()), "héllo\n");
+    assert_eq!(write("b.txt", b"\xff\xfeh\0i\0"), "hi");
+    assert_eq!(write("c.txt", b"caf\xe9"), "café");
+    assert_eq!(write("empty", b""), "");
+    let dumped = write("d.bin", b"\x00\x01AB");
+    assert!(dumped.starts_with("Binary file, 4 bytes"), "{dumped}");
+    assert!(dumped.contains("00 01 41 42"), "{dumped}");
+    let long = write("big.log", &b"line\n".repeat(300_000));
+    assert!(
+        long.ends_with("of 1.5 MB shown."),
+        "{}",
+        &long[long.len() - 60..]
+    );
+    assert!(text(dir.path()).contains("big.log"));
+}
+
+fn zip_of(path: &Path, files: &[(&str, &[u8])]) {
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, data) in files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn archives_are_listed_and_documents_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let zipped = dir.path().join("a.zip");
+    zip_of(&zipped, &[("one.txt", b"1"), ("sub/two.txt", b"22")]);
+    let listing = text(&zipped);
+    assert!(listing.starts_with("Zip archive, 2 entries"), "{listing}");
+    assert!(listing.contains("sub/two.txt"), "{listing}");
+
+    let docx = dir.path().join("a.docx");
+    let body: &[u8] = b"<w:document><w:body><w:p><w:r><w:t>Salt &amp; </w:t></w:r><w:r><w:t>pepper</w:t></w:r></w:p><w:p><w:r><w:t>Next</w:t></w:r></w:p></w:body></w:document>";
+    zip_of(&docx, &[("word/document.xml", body)]);
+    assert_eq!(text(&docx).trim(), "Salt & pepper\nNext");
+
+    let xlsx = dir.path().join("a.xlsx");
+    zip_of(
+        &xlsx,
+        &[
+            ("xl/sharedStrings.xml", b"<sst><si><t>name</t></si></sst>"),
+            (
+                "xl/worksheets/sheet1.xml",
+                b"<worksheet><sheetData><row><c t=\"s\"><v>0</v></c><c><f>1+1</f><v>2</v></c></row></sheetData></worksheet>",
+            ),
+        ],
+    );
+    assert_eq!(text(&xlsx).trim(), "name\t2");
+
+    let tarred = dir.path().join("a.tar.gz");
+    let gz =
+        flate2::write::GzEncoder::new(std::fs::File::create(&tarred).unwrap(), Default::default());
+    let mut tar = tar::Builder::new(gz);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(2);
+    tar.append_data(&mut header, "inside.txt", &b"hi"[..])
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    assert!(text(&tarred).contains("inside.txt"));
+}
+
+/// Whether anything was drawn in the middle of the picture.
+fn drawn_in_the_middle(picture: &periscope_core::Image) -> bool {
+    let at = (picture.height / 2 * picture.width + picture.width / 2) as usize * 4;
+    picture.frames[0].pixels[at + 3] == 255
+}
+
+/// A tetrahedron about the origin.
+const CORNERS: [[f32; 3]; 4] = [
+    [1.0, 1.0, 1.0],
+    [-1.0, -1.0, 1.0],
+    [-1.0, 1.0, -1.0],
+    [1.0, -1.0, -1.0],
+];
+const FACES: [[usize; 3]; 4] = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
+
+#[test]
+fn models_are_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let mut binary = vec![0u8; 80];
+    binary.extend(4u32.to_le_bytes());
+    let mut ascii = String::from("solid t\n");
+    let mut obj = String::new();
+    let mut xml = String::from("<model><resources><object id=\"1\"><mesh><vertices>");
+    for [x, y, z] in CORNERS {
+        obj += &format!("v {x} {y} {z}\n");
+        xml += &format!("<vertex x=\"{x}\" y=\"{y}\" z=\"{z}\"/>");
+    }
+    xml += "</vertices><triangles>";
+    for face in FACES {
+        binary.extend([0u8; 12]);
+        ascii += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in face.map(|i| CORNERS[i]) {
+            for v in [x, y, z] {
+                binary.extend(v.to_le_bytes());
+            }
+            ascii += &format!("vertex {x} {y} {z}\n");
+        }
+        binary.extend([0u8; 2]);
+        ascii += "endloop\nendfacet\n";
+        let [a, b, c] = face;
+        obj += &format!("f {}/1 {}//2 {}\n", a + 1, b + 1, c + 1);
+        xml += &format!("<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>");
+    }
+    xml += "</triangles></mesh></object><object id=\"2\"><components><component objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 5 5 5\"/></components></object></resources><build><item objectid=\"2\"/></build></model>";
+
+    std::fs::write(dir.path().join("binary.stl"), &binary).unwrap();
+    std::fs::write(dir.path().join("ascii.stl"), &ascii).unwrap();
+    std::fs::write(dir.path().join("a.obj"), &obj).unwrap();
+    zip_of(
+        &dir.path().join("a.3mf"),
+        &[("3D/3dmodel.model", xml.as_bytes())],
+    );
+
+    for name in ["binary.stl", "ascii.stl", "a.obj", "a.3mf"] {
+        let path = dir.path().join(name);
+        let picture = decode(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(drawn_in_the_middle(&picture), "{name}");
+        // The background is left clear.
+        assert_eq!(picture.frames[0].pixels[3], 0, "{name}");
+        let scene = Scene::open(&path).unwrap();
+        assert_eq!(scene.pages(), 0);
+        let turned = scene.view(2.0, -1.0, 1.5, 300, 200).unwrap();
+        assert_eq!((turned.width, turned.height), (300, 200));
+        assert!(drawn_in_the_middle(&turned), "{name}");
+        assert_eq!(thumbnail(&path, 100).unwrap().width, 100);
+    }
+}
+
+#[test]
+fn damaged_models_fail_without_crashing() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = b"<model><resources><object id=\"1\"><components><component objectid=\"1\"/><component objectid=\"1\"/></components></object></resources><build><item objectid=\"1\"/></build></model>";
+    zip_of(&dir.path().join("loop.3mf"), &[("3D/3dmodel.model", deep)]);
+    std::fs::write(dir.path().join("short.stl"), b"abc").unwrap();
+    std::fs::write(dir.path().join("flat.obj"), "f 1 2 3\nv 1e39 0 0\n").unwrap();
+    std::fs::write(dir.path().join("a.pdf"), b"%PDF-1.7\n garbage").unwrap();
+    std::fs::write(dir.path().join("a.ttf"), b"not a font").unwrap();
+    std::fs::write(dir.path().join("a.f3d"), b"not a zip").unwrap();
+    for name in [
+        "loop.3mf",
+        "short.stl",
+        "flat.obj",
+        "a.pdf",
+        "a.ttf",
+        "a.f3d",
+    ] {
+        assert!(decode(&dir.path().join(name)).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn pdf_pages_and_fusion_previews_are_shown() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 200 100]>>",
+        "<</Type/Page/Parent 2 0 R>>",
+        "<</Type/Page/Parent 2 0 R>>",
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf += &format!("{} 0 obj\n{body}\nendobj\n", i + 1);
+    }
+    let table = pdf.len();
+    pdf += "xref\n0 5\n0000000000 65535 f \n";
+    for offset in offsets {
+        pdf += &format!("{offset:010} 00000 n \n");
+    }
+    pdf += &format!("trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n");
+    let path = dir.path().join("a.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let scene = Scene::open(&path).unwrap();
+    assert_eq!(scene.pages(), 2);
+    let page = scene.page(1, 400).unwrap();
+    assert_eq!((page.width, page.height), (400, 200));
+    assert_eq!(&page.frames[0].pixels[..4], [255, 255, 255, 255]);
+    assert!(scene.page(2, 400).is_err());
+
+    let png = dir.path().join("p.png");
+    save_rgb(&png, 40, 30, ImageFormat::Png);
+    let design = dir.path().join("a.f3d");
+    zip_of(
+        &design,
+        &[("Previews/preview.png", &std::fs::read(&png).unwrap())],
+    );
+    assert_eq!(decode(&design).unwrap().width, 40);
 }
 
 #[test]
@@ -411,7 +672,7 @@ fn folders_sort_by_date_and_size() {
             .unwrap();
     }
     let names = |sort, descending| -> String {
-        let folder = Folder::open_sorted(dir.path(), sort, descending).unwrap();
+        let folder = Folder::open_sorted(dir.path(), sort, descending, false).unwrap();
         let first =
             |p: &std::path::PathBuf| p.file_name().unwrap().to_str().unwrap()[..1].to_string();
         folder.files.iter().map(first).collect()
