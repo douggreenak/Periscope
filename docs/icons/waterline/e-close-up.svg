@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs><clipPath id="tile"><rect x="8" y="8" width="112" height="112" rx="26"/></clipPath><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#3b2a5c"/><stop offset="1.00" stop-color="#f08a5d"/></linearGradient><linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#ffd36b"/><stop offset="1.00" stop-color="#c4546a"/></linearGradient></defs>
+  <g clip-path="url(#tile)">
+  <rect x="8" y="8" width="112" height="112" fill="url(#sky)"/>
+  <path d="M38 108V42a22 22 0 0 1 22-22h48v48H80v40z" fill="#1d2b3a"/>
+  <circle cx="88" cy="44" r="17" fill="#bfe9ff"/>
+  <circle cx="88" cy="44" r="12" fill="url(#glass)"/>
+  <circle cx="84" cy="39" r="3.5" fill="#ffffff"/>
+  <path d="M0 98q16-9 32 0t32 0 32 0 32 0V128H0z" fill="#24618a"/>
+  <path d="M0 114q16-9 32 0t32 0 32 0 32 0V128H0z" fill="#163f5e"/>
+  <path d="M46 99h12M90 99h16M52 107h9M93 107h8" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

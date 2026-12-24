@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs><clipPath id="tile"><rect x="8" y="8" width="112" height="112" rx="26"/></clipPath><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#3b2a5c"/><stop offset="1.00" stop-color="#f08a5d"/></linearGradient></defs>
+  <g clip-path="url(#tile)">
+  <rect x="8" y="8" width="112" height="112" fill="url(#sky)"/>
+  <circle cx="34" cy="54" r="15" fill="#ffd36b"/>
+  <path d="M66 98V30a10 10 0 0 1 10-10h22v20H84v58z" fill="#1d2b3a"/>
+  <rect x="94" y="23" width="6" height="14" rx="3" fill="#bfe9ff"/>
+  <path d="M0 64q16-8 32 0t32 0 32 0 32 0V128H0z" fill="#1f5f86" opacity="0.93"/>
+  <rect x="30" y="92" width="80" height="24" rx="12" fill="#0d2a40"/>
+  <path d="M62 94V84a4 4 0 0 1 4-4h16a4 4 0 0 1 4 4v10z" fill="#0d2a40"/>
+  <g fill="#ffd36b"><circle cx="50" cy="104" r="4"/><circle cx="68" cy="104" r="4"/><circle cx="86" cy="104" r="4"/></g>
+  <g fill="#bfe9ff" opacity="0.7"><circle cx="22" cy="92" r="3"/><circle cx="28" cy="80" r="2"/></g>
+  </g>
+</svg>
