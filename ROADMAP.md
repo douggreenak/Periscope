@@ -125,7 +125,8 @@ so no milestone is complete yet.
 
 ### M4: Browsing and file actions
 - [x] Thumbnail strip
-- [ ] Thumbnail grid, thumbnail cache on disk
+- [x] Thumbnail cache on disk (slow thumbnails only)
+- [ ] Thumbnail grid
 - [x] Rotate, delete to trash, copy, drag and drop (drag and drop untested)
 - [ ] Sort options, rename
 - [x] Details panel, keyboard shortcuts

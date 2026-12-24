@@ -35,6 +35,13 @@ as with the Hasselblad 3FR, Epson ERF and Olympus ORF samples, Periscope develop
 picture from the sensor data itself. That is slower (about 2 s for 39 MP, 0.3 s for 7 MP on
 the development machine) and plainer than the camera's own rendering.
 
+## Thumbnail cache
+
+Thumbnails that take over 0.1 s to make are kept, up to 256 MB, in `~/.cache/periscope`
+(Linux), `~/Library/Caches/Periscope` (macOS) or `%LOCALAPPDATA%\Periscope\thumbnails`
+(Windows). Deleting a photo does not remove its thumbnail at once. Set `PERISCOPE_CACHE` to
+use another folder, or set it empty to keep nothing.
+
 ## Build
 
 All three need [Rust](https://rustup.rs).

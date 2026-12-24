@@ -2,6 +2,7 @@
 
 mod decode;
 mod develop;
+mod disk;
 mod ffi;
 mod folder;
 mod info;

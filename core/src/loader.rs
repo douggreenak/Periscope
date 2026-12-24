@@ -1,9 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use crate::decode::{decode, Error, Image};
+use crate::disk::{Store, WORTH_KEEPING};
 
 /// Byte order of the pixels handed out: GTK and macOS take RGBA, Windows BGRA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,7 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     order: PixelOrder,
+    store: Option<Store>,
 }
 
 /// Decodes pictures, remembers recent ones and reads neighbours ahead of time.
@@ -62,6 +64,7 @@ impl Loader {
             state: Mutex::default(),
             changed: Condvar::new(),
             order,
+            store: Store::user(),
         });
         for _ in 0..WORKERS {
             let shared = shared.clone();
@@ -85,7 +88,7 @@ impl Loader {
                 return Ok(image.clone());
             }
         }
-        let image = Arc::new(self.shared.ordered(crate::preview::thumbnail(path, max)?));
+        let image = Arc::new(self.shared.ordered(self.shared.small(&key.0, max)?));
         let mut state = self.shared.state.lock().unwrap();
         state.thumbnails.push((key, image.clone()));
         let mut total: usize = state.thumbnails.iter().map(|(_, i)| i.bytes()).sum();
@@ -144,6 +147,25 @@ impl Shared {
             }
         }
         image
+    }
+
+    /// A thumbnail from disk, or a new one that is saved if it was slow.
+    fn small(&self, key: &Key, max: u32) -> Result<Image, Error> {
+        let Key {
+            path,
+            modified,
+            length,
+        } = key;
+        let store = self.store.as_ref();
+        if let Some(kept) = store.and_then(|s| s.read(path, *modified, *length, max)) {
+            return Ok(kept);
+        }
+        let start = Instant::now();
+        let image = crate::preview::thumbnail(path, max)?;
+        if let Some(store) = store.filter(|_| start.elapsed() >= WORTH_KEEPING) {
+            store.write(path, *modified, *length, max, &image);
+        }
+        Ok(image)
     }
 
     fn load(&self, path: &Path) -> Result<Arc<Image>, Error> {
