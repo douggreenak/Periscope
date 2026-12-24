@@ -46,13 +46,26 @@ struct LoadError: Error {
 final class Loader: @unchecked Sendable {
     private let handle = ps_loader_new(0)!
 
+    init() {
+        ps_loader_set_fallback(handle, quickFallback)
+    }
+
     func prefetch(_ urls: [URL]) {
+        withPaths(urls) { ps_loader_prefetch(handle, $0, $1) }
+    }
+
+    /// Screen-sized pictures to make ready, most urgent first.
+    func readAhead(_ urls: [URL]) {
+        withPaths(urls) { ps_loader_read_ahead(handle, $0, $1) }
+    }
+
+    private func withPaths(
+        _ urls: [URL], _ body: (UnsafePointer<UnsafePointer<CChar>?>?, Int) -> Void
+    ) {
         let strings = urls.map { strdup($0.path) }
         defer { strings.forEach { free($0) } }
-        var pointers = strings.map { UnsafePointer($0) }
-        pointers.withUnsafeMutableBufferPointer {
-            ps_loader_prefetch(handle, $0.baseAddress, $0.count)
-        }
+        let pointers = strings.map { UnsafePointer($0) }
+        pointers.withUnsafeBufferPointer { body($0.baseAddress, $0.count) }
     }
 
     /// Blocks; call from a background queue.
@@ -67,16 +80,24 @@ final class Loader: @unchecked Sendable {
         return picture(from: image)
     }
 
-    func isCached(_ url: URL) -> Bool {
-        ps_loader_is_cached(handle, url.path) != 0
-    }
-
-    /// The camera's own preview, if the file has one.
-    func preview(_ url: URL) -> CGImage? {
-        guard let image = ps_loader_preview(handle, url.path),
+    /// A picture ready to show this instant: full, or screen-sized. `complete`
+    /// means there is nothing more to load.
+    func quickReady(_ url: URL) -> (picture: Picture, complete: Bool)? {
+        var complete: Int32 = 0
+        guard let image = ps_loader_quick_ready(handle, url.path, &complete),
             case .success(let picture) = picture(from: image)
         else { return nil }
-        return picture.frames[0].image
+        return (picture, complete != 0)
+    }
+
+    /// As `quickReady`, but makes the picture if need be. Blocks.
+    func quick(_ url: URL) -> (picture: Picture, complete: Bool)? {
+        var status: Int32 = 0
+        var complete: Int32 = 0
+        guard let image = ps_loader_quick(handle, url.path, &status, &complete),
+            case .success(let picture) = picture(from: image)
+        else { return nil }
+        return (picture, complete != 0)
     }
 
     /// A small picture for the strip. Blocks.
@@ -138,6 +159,30 @@ final class Loader: @unchecked Sendable {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
         return Picture(frames: [(image, 0)])
+    }
+}
+
+/// Quick pictures of what only ImageIO reads, such as HEIC, for the core's
+/// read-ahead. Runs on its threads.
+private func quickFallback(_ path: UnsafePointer<CChar>?, _ max: UInt32) -> OpaquePointer? {
+    autoreleasepool {
+        let url = URL(fileURLWithPath: String(cString: path!)) as CFURL
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(max),
+        ]
+        guard let source = CGImageSourceCreateWithURL(url, nil),
+            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+            let context = CGContext(
+                data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let pixels = context.data else { return nil }
+        return ps_image_new(
+            UInt32(image.width), UInt32(image.height), pixels.assumingMemoryBound(to: UInt8.self))
     }
 }
 

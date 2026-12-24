@@ -222,32 +222,86 @@ pub(crate) fn raw(path: &Path) -> Result<Image, Error> {
     }
 }
 
-/// A screen-sized preview that is much quicker to decode than the file itself.
-/// `None` if the file holds none, which is true of most non-camera files.
-pub fn embedded_preview(path: &Path) -> Option<Image> {
+/// Quick pictures are at most this long, enough to fill most windows.
+pub(crate) const QUICK_MAX: u32 = 2048;
+/// And at least this long where the file is big enough.
+const QUICK_MIN: u32 = 1440;
+
+/// A screen-sized version of a picture, as fast as it can be had. The flag says
+/// it is all there is: the full load would show nothing more.
+pub fn quick(path: &Path) -> Result<(Image, bool), Error> {
+    if kind_of(path) == Some(MediaKind::Video) {
+        return Err(failed("a video"));
+    }
     let raw = is_raw(path);
-    if !raw && !matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
+    if raw {
+        let file = Container::read(path)?;
+        if let Some((picture, complete)) = quick_raw(&file) {
+            return Ok((shrink_to_quick(picture)?, complete));
+        }
+    } else if matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
+        let file = Container::read(path)?;
+        if let Some(picture) = quick_jpeg(&file) {
+            return Ok((shrink_to_quick(picture)?, false));
+        }
+    }
+    let picture = decode(path)?;
+    if picture.width.max(picture.height) <= QUICK_MAX {
+        Ok((picture, true))
+    } else {
+        Ok((shrink_to_quick(picture)?, false))
+    }
+}
+
+/// The smallest camera preview that will do, or failing that the largest.
+fn quick_raw(file: &Container) -> Option<(Image, bool)> {
+    let largest = file
+        .jpegs
+        .iter()
+        .copied()
+        .max_by_key(|j| j.area())
+        .filter(|j| j.area() >= 640 * 400)?;
+    let chosen = file
+        .jpegs
+        .iter()
+        .copied()
+        .filter(|j| j.long() >= QUICK_MIN && j.shaped_like(largest))
+        .min_by_key(|j| j.area())
+        .unwrap_or(largest);
+    let orientation = container_orientation(&file.data);
+    let picture = jpeg_reduced(&file.data[chosen.start..], QUICK_MIN, orientation)
+        .or_else(|| file.open(chosen, orientation).ok())?;
+    let complete = chosen.start == largest.start
+        && largest.long() >= GOOD_PREVIEW
+        && largest.long() <= QUICK_MAX;
+    Some((picture, complete))
+}
+
+/// For a large JPEG: the preview stored beside it, or a reduced decode.
+fn quick_jpeg(file: &Container) -> Option<Image> {
+    let main = *file.jpegs.first().filter(|j| j.start == 0)?;
+    if main.long() <= QUICK_MAX {
         return None;
     }
-    let file = Container::read(path).ok()?;
-    let main = if raw {
-        file.jpegs.iter().copied().max_by_key(|j| j.area())?
-    } else {
-        *file.jpegs.first().filter(|j| j.start == 0)?
-    };
-    let preview = if raw && main.long() < GOOD_PREVIEW {
-        // The file will be developed, so even a small preview helps meanwhile.
-        Some(main).filter(|j| j.area() >= 640 * 400)
-    } else {
-        file.jpegs
-            .iter()
-            .copied()
-            .filter(|j| j.start != main.start && j.long() >= 1000 && j.shaped_like(main))
-            .filter(|j| j.area() * 2 < main.area())
-            .min_by_key(|j| j.area())
-    }?;
     let orientation = container_orientation(&file.data);
-    file.open(preview, orientation).ok()
+    let stored = file
+        .jpegs
+        .iter()
+        .copied()
+        .filter(|j| j.start != 0 && j.long() >= QUICK_MIN && j.shaped_like(main))
+        .filter(|j| j.area() * 2 < main.area())
+        .min_by_key(|j| j.area());
+    stored
+        .and_then(|j| file.open(j, orientation).ok())
+        .or_else(|| jpeg_reduced(&file.data, QUICK_MIN, None))
+}
+
+fn shrink_to_quick(picture: Image) -> Result<Image, Error> {
+    if picture.width.max(picture.height) <= QUICK_MAX {
+        Ok(picture)
+    } else {
+        shrink(picture, QUICK_MAX)
+    }
 }
 
 /// How much of a JPEG file holds its header and camera thumbnail.
@@ -282,7 +336,7 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
             }
         }
         let data = read_capped(path, MAX_SCAN_BYTES)?;
-        if let Some(picture) = jpeg_reduced(&data, max) {
+        if let Some(picture) = jpeg_reduced(&data, max, None) {
             return shrink(picture, max);
         }
     }
@@ -290,6 +344,26 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
     let picture = std::panic::catch_unwind(|| decode(path))
         .unwrap_or_else(|_| Err(failed("the decoder crashed")))?;
     shrink(picture, max)
+}
+
+/// As `shrink`, leaving the picture it came from as it was.
+pub(crate) fn shrink_first(picture: &Image, max: u32) -> Result<Image, Error> {
+    let frame = picture.frames.first().ok_or_else(|| failed("no picture"))?;
+    let (width, height) = (picture.width, picture.height);
+    let long = width.max(height).max(1);
+    let scale = |side: u32| ((side as u64 * max.min(long) as u64 / long as u64) as u32).max(1);
+    let (to_w, to_h) = (scale(width), scale(height));
+    if frame.pixels.len() != width as usize * height as usize * 4 {
+        return Err(failed("inconsistent picture size"));
+    }
+    Ok(Image {
+        width: to_w,
+        height: to_h,
+        frames: vec![Frame {
+            pixels: pixels::shrink(&frame.pixels, width, height, to_w, to_h),
+            delay_ms: 0,
+        }],
+    })
 }
 
 /// Keeps the first frame, scaled down to fit `max`.

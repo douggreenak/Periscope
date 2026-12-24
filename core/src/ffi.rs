@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
+use crate::Frame;
+
 use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, Package, PixelOrder, Sort, Update};
 
 pub struct PsFolder {
@@ -154,27 +156,119 @@ pub unsafe extern "C" fn ps_loader_thumbnail(
     image
 }
 
-/// 1 if `ps_loader_load` would return at once.
+unsafe fn give(image: Arc<Image>) -> *mut PsImage {
+    Box::into_raw(Box::new(PsImage(image)))
+}
+
+/// A picture ready to show right now, or null. `complete` is set to 1 when
+/// there is nothing more to load.
 #[no_mangle]
-pub unsafe extern "C" fn ps_loader_is_cached(loader: *const Loader, path: *const c_char) -> i32 {
-    match (loader.as_ref(), to_path(path)) {
-        (Some(loader), Some(path)) => loader.is_cached(path) as i32,
-        _ => 0,
+pub unsafe extern "C" fn ps_loader_quick_ready(
+    loader: *const Loader,
+    path: *const c_char,
+    complete: *mut i32,
+) -> *mut PsImage {
+    let ready = match (loader.as_ref(), to_path(path)) {
+        (Some(loader), Some(path)) => loader.quick_ready(path),
+        _ => None,
+    };
+    let Some((image, all)) = ready else {
+        return ptr::null_mut();
+    };
+    if let Some(complete) = complete.as_mut() {
+        *complete = all as i32;
+    }
+    give(image)
+}
+
+/// A screen-sized picture, made if need be. Blocks. Status as for load.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_quick(
+    loader: *const Loader,
+    path: *const c_char,
+    status: *mut i32,
+    complete: *mut i32,
+) -> *mut PsImage {
+    let result = match (loader.as_ref(), to_path(path)) {
+        (Some(loader), Some(path)) => loader.quick(path),
+        _ => Err(Error::Failed("bad arguments".into())),
+    };
+    let (code, image) = match result {
+        Ok((image, all)) => {
+            if let Some(complete) = complete.as_mut() {
+                *complete = all as i32;
+            }
+            (0, give(image))
+        }
+        Err(Error::Unsupported) => (1, ptr::null_mut()),
+        Err(Error::Failed(_)) => (2, ptr::null_mut()),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    image
+}
+
+/// A picture made by the system's decoder, from `width * height * 4` bytes of
+/// premultiplied pixels in the loader's order.
+#[no_mangle]
+pub unsafe extern "C" fn ps_image_new(width: u32, height: u32, pixels: *const u8) -> *mut PsImage {
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .filter(|&n| n > 0 && n <= 1 << 29);
+    let Some(size) = size.filter(|_| !pixels.is_null()) else {
+        return ptr::null_mut();
+    };
+    give(Arc::new(Image {
+        width,
+        height,
+        frames: vec![Frame {
+            pixels: std::slice::from_raw_parts(pixels, size).to_vec(),
+            delay_ms: 0,
+        }],
+    }))
+}
+
+/// Returns a picture from `ps_image_new`, or null.
+pub type PsFallback = Option<unsafe extern "C" fn(*const c_char, u32) -> *mut PsImage>;
+
+/// Sets the decoder used for quick pictures the core cannot make.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_set_fallback(loader: *const Loader, fallback: PsFallback) {
+    let (Some(loader), Some(fallback)) = (loader.as_ref(), fallback) else {
+        return;
+    };
+    loader.set_fallback(Box::new(move |path, max| {
+        let path = CString::new(path.to_str()?).ok()?;
+        let image = fallback(path.as_ptr(), max);
+        (!image.is_null()).then(|| {
+            let image = Box::from_raw(image).0;
+            Arc::try_unwrap(image).unwrap_or_else(|shared| (*shared).clone())
+        })
+    }));
+}
+
+/// Replaces the list of quick pictures to make, most urgent first.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_read_ahead(
+    loader: *const Loader,
+    paths: *const *const c_char,
+    count: usize,
+) {
+    if let Some(loader) = loader.as_ref() {
+        loader.read_ahead(path_list(paths, count));
     }
 }
 
-/// The preview stored in the file, or null.
-#[no_mangle]
-pub unsafe extern "C" fn ps_loader_preview(
-    loader: *const Loader,
-    path: *const c_char,
-) -> *mut PsImage {
-    match (loader.as_ref(), to_path(path)) {
-        (Some(loader), Some(path)) => loader.preview(path).map_or(ptr::null_mut(), |image| {
-            Box::into_raw(Box::new(PsImage(Arc::new(image))))
-        }),
-        _ => ptr::null_mut(),
+unsafe fn path_list(paths: *const *const c_char, count: usize) -> Vec<PathBuf> {
+    if paths.is_null() {
+        return Vec::new();
     }
+    std::slice::from_raw_parts(paths, count)
+        .iter()
+        .filter_map(|&p| to_path(p).map(Path::to_path_buf))
+        .collect()
 }
 
 /// File details as lines of "label<TAB>value". Free with `ps_string_free`.
@@ -286,17 +380,9 @@ pub unsafe extern "C" fn ps_loader_prefetch(
     paths: *const *const c_char,
     count: usize,
 ) {
-    let Some(loader) = loader.as_ref() else {
-        return;
-    };
-    if paths.is_null() {
-        return;
+    if let Some(loader) = loader.as_ref() {
+        loader.prefetch(path_list(paths, count));
     }
-    let paths: Vec<PathBuf> = std::slice::from_raw_parts(paths, count)
-        .iter()
-        .filter_map(|&p| to_path(p).map(Path::to_path_buf))
-        .collect();
-    loader.prefetch(paths);
 }
 
 #[no_mangle]

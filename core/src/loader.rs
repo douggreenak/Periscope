@@ -1,6 +1,6 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use crate::decode::{decode, Error, Image};
@@ -16,6 +16,12 @@ pub enum PixelOrder {
 
 const CACHE_BYTES: usize = 640 * 1024 * 1024;
 const THUMBNAIL_BYTES: usize = 96 * 1024 * 1024;
+/// Room for some thirty screen-sized pictures.
+const QUICK_BYTES: usize = 384 * 1024 * 1024;
+
+/// The system's own decoder, for formats the core leaves to it. Given a path and
+/// the longest side wanted, it returns pixels in the loader's order.
+pub type Fallback = Box<dyn Fn(&Path, u32) -> Option<Image> + Send + Sync>;
 const WORKERS: usize = 2;
 /// Pictures being decoded at once for the screen. A second one lets the newest
 /// request start without waiting for the one it replaced.
@@ -52,6 +58,12 @@ struct State {
     latest: u64,
     /// Calls to `load` that are decoding.
     foreground: usize,
+    /// Screen-sized pictures for flipping through, least recently used first,
+    /// each with whether it is all the file holds.
+    quick: Vec<(Key, Arc<Image>, bool)>,
+    quick_busy: HashSet<Key>,
+    /// Quick pictures to make, most urgent first.
+    ahead: VecDeque<PathBuf>,
 }
 
 struct Shared {
@@ -59,6 +71,7 @@ struct Shared {
     changed: Condvar,
     order: PixelOrder,
     store: Option<Store>,
+    fallback: OnceLock<Fallback>,
 }
 
 /// Decodes pictures, remembers recent ones and reads neighbours ahead of time.
@@ -73,12 +86,43 @@ impl Loader {
             changed: Condvar::new(),
             order,
             store: Store::user(),
+            fallback: OnceLock::new(),
         });
         for _ in 0..WORKERS {
             let shared = shared.clone();
             std::thread::spawn(move || worker(&shared));
         }
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        for _ in 0..cores.saturating_sub(2).clamp(2, 6) {
+            let shared = shared.clone();
+            std::thread::spawn(move || reader(&shared));
+        }
         Loader { shared }
+    }
+
+    /// Sets the decoder for what the core cannot read. Only the first counts.
+    pub fn set_fallback(&self, fallback: Fallback) {
+        let _ = self.shared.fallback.set(fallback);
+    }
+
+    /// A picture to show without any wait, if one is ready: the full one, or a
+    /// screen-sized one. The flag says there is nothing more to load.
+    pub fn quick_ready(&self, path: &Path) -> Option<(Arc<Image>, bool)> {
+        let key = Key::new(path);
+        let state = self.shared.state.lock().unwrap();
+        state.ready(&key)
+    }
+
+    /// As `quick_ready`, but makes the picture if need be. Blocks.
+    pub fn quick(&self, path: &Path) -> Result<(Arc<Image>, bool), Error> {
+        self.shared.quick(path)
+    }
+
+    /// Replaces the list of quick pictures to make, most urgent first.
+    pub fn read_ahead(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.ahead = paths.into_iter().collect();
+        self.shared.changed.notify_all();
     }
 
     /// Returns the picture on screen now, decoding it unless it is cached or
@@ -112,7 +156,15 @@ impl Loader {
                 return Ok(image.clone());
             }
         }
-        let image = Arc::new(self.shared.ordered(self.shared.small(&key.0, max)?));
+        // A picture already decoded for the screen only needs shrinking.
+        let ready = self.shared.state.lock().unwrap().ready(&key.0);
+        let image = match ready {
+            // Already in the loader's order.
+            Some((picture, _)) => {
+                Arc::new(crate::preview::shrink_first(&picture, max.clamp(16, 2048))?)
+            }
+            None => Arc::new(self.shared.ordered(self.shared.small(&key.0, max)?)),
+        };
         let mut state = self.shared.state.lock().unwrap();
         state.thumbnails.push((key, image.clone()));
         let mut total: usize = state.thumbnails.iter().map(|(_, i)| i.bytes()).sum();
@@ -122,25 +174,11 @@ impl Loader {
         Ok(image)
     }
 
-    /// Something to show at once while `load` works: the file's own preview.
-    pub fn preview(&self, path: &Path) -> Option<Image> {
-        let image = std::panic::catch_unwind(|| crate::preview::embedded_preview(path))
-            .ok()
-            .flatten()?;
-        Some(self.shared.ordered(image))
-    }
-
     /// Replaces the read-ahead list; the first path is the most urgent.
     pub fn prefetch(&self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut state = self.shared.state.lock().unwrap();
         state.queue = paths.into_iter().collect();
         self.shared.changed.notify_all();
-    }
-
-    pub fn is_cached(&self, path: &Path) -> bool {
-        let key = Key::new(path);
-        let state = self.shared.state.lock().unwrap();
-        state.cache.iter().any(|(k, _)| *k == key)
     }
 }
 
@@ -148,6 +186,45 @@ impl Drop for Loader {
     fn drop(&mut self) {
         self.shared.state.lock().unwrap().closed = true;
         self.shared.changed.notify_all();
+    }
+}
+
+impl State {
+    fn ready(&self, key: &Key) -> Option<(Arc<Image>, bool)> {
+        if let Some((_, image)) = self.cache.iter().find(|(k, _)| k == key) {
+            return Some((image.clone(), true));
+        }
+        let (_, image, complete) = self.quick.iter().find(|(k, ..)| k == key)?;
+        Some((image.clone(), *complete))
+    }
+
+    /// Adds a full picture, dropping the oldest beyond the budget.
+    fn keep(&mut self, key: Key, image: Arc<Image>) {
+        self.cache.retain(|(k, _)| k.path != key.path);
+        self.cache.push((key, image));
+        let mut total: usize = self.cache.iter().map(|(_, i)| i.bytes()).sum();
+        while total > CACHE_BYTES && self.cache.len() > 1 {
+            total -= self.cache.remove(0).1.bytes();
+        }
+    }
+
+    fn keep_quick(&mut self, key: Key, image: Arc<Image>, complete: bool) {
+        self.quick.retain(|(k, ..)| k.path != key.path);
+        self.quick.push((key, image, complete));
+        let mut total: usize = self.quick.iter().map(|(_, i, _)| i.bytes()).sum();
+        while total > QUICK_BYTES && self.quick.len() > 1 {
+            total -= self.quick.remove(0).1.bytes();
+        }
+    }
+}
+
+/// Releases a quick picture's claim even if a decoder panics.
+struct QuickBusy<'a>(&'a Shared, Key);
+
+impl Drop for QuickBusy<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().quick_busy.remove(&self.1);
+        self.0.changed.notify_all();
     }
 }
 
@@ -172,6 +249,49 @@ impl Shared {
             }
         }
         image
+    }
+
+    fn quick(&self, path: &Path) -> Result<(Arc<Image>, bool), Error> {
+        let key = Key::new(path);
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if let Some(ready) = state.ready(&key) {
+                // Asked for again, so the last to be dropped.
+                if let Some(at) = state.quick.iter().position(|(k, ..)| *k == key) {
+                    let entry = state.quick.remove(at);
+                    state.quick.push(entry);
+                }
+                return Ok(ready);
+            }
+            if !state.quick_busy.contains(&key) {
+                break;
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+        state.quick_busy.insert(key.clone());
+        drop(state);
+        let _busy = QuickBusy(self, key.clone());
+
+        let made = std::panic::catch_unwind(|| crate::preview::quick(path))
+            .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())));
+        let (image, complete) = match made {
+            Ok((image, complete)) => (self.ordered(image), complete),
+            Err(Error::Unsupported) => {
+                let fallback = self.fallback.get().ok_or(Error::Unsupported)?;
+                let image = fallback(path, crate::preview::QUICK_MAX).ok_or(Error::Unsupported)?;
+                (image, false)
+            }
+            Err(e) => return Err(e),
+        };
+        let image = Arc::new(image);
+        let mut state = self.state.lock().unwrap();
+        // A complete picture is the full one: no need to decode it again.
+        if complete {
+            state.keep(key, image.clone());
+        } else {
+            state.keep_quick(key, image.clone(), false);
+        }
+        Ok((image, complete))
     }
 
     /// A thumbnail from disk, or a new one that is saved if it was slow.
@@ -226,12 +346,7 @@ impl Shared {
         let image = Arc::new(self.ordered(image));
 
         let mut state = self.state.lock().unwrap();
-        state.cache.retain(|(k, _)| k.path != key.path);
-        state.cache.push((key, image.clone()));
-        let mut total: usize = state.cache.iter().map(|(_, i)| i.bytes()).sum();
-        while total > CACHE_BYTES && state.cache.len() > 1 {
-            total -= state.cache.remove(0).1.bytes();
-        }
+        state.keep(key, image.clone());
         drop(state);
         drop(busy);
         Ok(image)
@@ -254,6 +369,25 @@ fn worker(shared: &Shared) {
         };
         // Errors are reported when the picture is actually asked for.
         let _ = shared.load(&path, None);
+    }
+}
+
+/// Makes the quick pictures that are coming up.
+fn reader(shared: &Shared) {
+    loop {
+        let path = {
+            let mut state = shared.state.lock().unwrap();
+            loop {
+                if state.closed {
+                    return;
+                }
+                if let Some(path) = state.ahead.pop_front() {
+                    break path;
+                }
+                state = shared.changed.wait(state).unwrap();
+            }
+        };
+        let _ = shared.quick(&path);
     }
 }
 

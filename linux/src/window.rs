@@ -16,6 +16,11 @@ use crate::update;
 /// How far to read ahead, in the direction of travel and behind.
 const PICTURES_AHEAD: isize = 3;
 const PICTURES_BEHIND: isize = 1;
+/// Screen-sized pictures made ready for flipping.
+const FLIP_AHEAD: isize = 24;
+const FLIP_BEHIND: isize = 4;
+/// How long flipping must pause before full decodes and videos start.
+const FLIP_PAUSE: Duration = Duration::from_millis(150);
 /// How long a slideshow shows each picture.
 const SLIDE: Duration = Duration::from_secs(4);
 /// Changes to a folder often come in bursts; wait for them to settle.
@@ -45,6 +50,13 @@ pub struct Viewer {
     details_group: RefCell<Option<adw::PreferencesGroup>>,
     /// Which change of picture the full-quality version has arrived for.
     sharp: Cell<u64>,
+    /// Which change of picture has reached the screen.
+    shown: Cell<u64>,
+    /// The key being held, and whether this press is its auto-repeat.
+    held: Cell<Option<gdk::Key>>,
+    repeating: Cell<bool>,
+    /// Waits for flipping to pause before the slower work.
+    settle: RefCell<Option<glib::SourceId>>,
     /// When the current picture was asked for.
     asked: Cell<Instant>,
     loader: Arc<Loader>,
@@ -225,6 +237,10 @@ impl Viewer {
             details,
             details_group: RefCell::default(),
             sharp: Cell::new(0),
+            shown: Cell::new(0),
+            held: Cell::new(None),
+            repeating: Cell::new(false),
+            settle: RefCell::default(),
             asked: Cell::new(started),
             loader,
             files: RefCell::default(),
@@ -424,6 +440,7 @@ impl Viewer {
         }
         self.stop_slideshow();
         self.stop_video();
+        self.loader.read_ahead([]);
         self.browser.strip.set_visible(false);
         self.stack.set_visible_child_name("grid");
         self.browser.enter_grid();
@@ -667,13 +684,20 @@ impl Viewer {
     }
 
     /// Displays the current file and reads its neighbours ahead.
+    /// Puts the current file on screen: at once with whatever is ready, and in
+    /// full once no other change follows.
     fn show(self: &Rc<Self>) {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         self.asked.set(Instant::now());
+        if let Some(waiting) = self.settle.take() {
+            waiting.remove();
+        }
         self.stop_video();
         let thumbnails = self.settings.borrow().thumbnails;
         self.browser.strip.set_visible(thumbnails);
+        // Nothing but the pictures coming up should compete with this one.
+        self.loader.prefetch([]);
 
         let Some(path) = self.current() else {
             self.canvas.show_picture(None);
@@ -684,38 +708,89 @@ impl Viewer {
         self.update_title();
         self.set_actions_enabled(true);
         self.browser.select(self.index.get());
-        self.show_details();
-        self.prefetch();
+        self.read_ahead();
 
         if kind_of(&path) == Some(MediaKind::Video) {
             self.canvas.show_picture(None);
-            let media = gtk::MediaFile::for_filename(&path);
-            let viewer = Rc::downgrade(self);
-            media.connect_error_notify(move |m| {
-                if let (Some(v), Some(e)) = (viewer.upgrade(), m.error()) {
-                    if v.generation.get() == generation {
-                        v.show_error(e.message());
-                    }
+            self.stack.set_visible_child_name("picture");
+            self.shown.set(generation);
+        } else if let Some((picture, complete)) = self.loader.quick_ready(&path) {
+            self.show_quick(picture, complete, generation);
+        } else {
+            let viewer = self.clone();
+            let loader = self.loader.clone();
+            let path = path.clone();
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || loader.quick(&path)).await;
+                if viewer.generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(Ok((picture, complete))) => viewer.show_quick(picture, complete, generation),
+                    // The full load says what is wrong.
+                    _ => viewer.load_full(generation),
                 }
             });
-            media.set_muted(self.video_muted.get());
-            media.set_loop(self.video_loop.get());
-            self.video.set_media_stream(Some(&media));
-            self.stack.set_visible_child_name("video");
-            self.update_title();
+        }
+
+        // Starting videos and full decodes would only be thrown away while
+        // the key is still down.
+        let wait = if self.repeating.get() {
+            FLIP_PAUSE
+        } else {
+            Duration::ZERO
+        };
+        let viewer = Rc::downgrade(self);
+        let source = glib::timeout_add_local_once(wait, move || {
+            if let Some(v) = viewer.upgrade() {
+                v.settle.take();
+                v.settled(generation);
+            }
+        });
+        self.settle.replace(Some(source));
+    }
+
+    fn show_quick(self: &Rc<Self>, picture: Arc<Image>, complete: bool, generation: u64) {
+        if self.sharp.get() == generation {
             return;
         }
-
-        if !self.loader.is_cached(&path) {
-            self.show_preview(&path, generation);
+        if complete {
+            self.present(picture, generation);
+            return;
         }
+        self.shown.set(generation);
+        self.canvas.show_preview(texture(&picture, 0));
+        if !self.in_grid() {
+            self.stack.set_visible_child_name("picture");
+        }
+        self.note_timing("preview");
+    }
 
+    fn settled(self: &Rc<Self>, generation: u64) {
+        let Some(path) = self.current().filter(|_| !self.in_grid()) else {
+            return;
+        };
+        self.show_details();
+        if kind_of(&path) == Some(MediaKind::Video) {
+            self.play(&path, generation);
+            return;
+        }
+        match self.loader.quick_ready(&path) {
+            Some((_, true)) => {}
+            _ => self.load_full(generation),
+        }
+        self.prefetch();
+    }
+
+    fn load_full(self: &Rc<Self>, generation: u64) {
+        let Some(path) = self.current() else {
+            return;
+        };
         let viewer = self.clone();
         let loader = self.loader.clone();
         glib::spawn_future_local(async move {
-            let worker_path = path.clone();
-            let result = gio::spawn_blocking(move || load(&loader, &worker_path)).await;
-            if viewer.generation.get() != generation {
+            let result = gio::spawn_blocking(move || load(&loader, &path)).await;
+            if viewer.generation.get() != generation || viewer.sharp.get() == generation {
                 return;
             }
             match result {
@@ -723,32 +798,50 @@ impl Viewer {
                 Ok(Err(why)) => {
                     viewer.canvas.show_picture(None);
                     viewer.show_error(&why);
+                    viewer.shown.set(generation);
                 }
-                Err(_) => viewer.show_error("The decoder crashed."),
+                Err(_) => {
+                    viewer.show_error("The decoder crashed.");
+                    viewer.shown.set(generation);
+                }
             }
         });
     }
 
-    /// Shows the camera's own preview while the full picture decodes.
-    fn show_preview(self: &Rc<Self>, path: &Path, generation: u64) {
-        let viewer = self.clone();
-        let loader = self.loader.clone();
-        let path = path.to_path_buf();
-        glib::spawn_future_local(async move {
-            let preview = gio::spawn_blocking(move || loader.preview(&path)).await;
-            if viewer.generation.get() != generation
-                || viewer.sharp.get() == generation
-                || viewer.in_grid()
-            {
-                return;
-            }
-            if let Ok(Some(preview)) = preview {
-                let preview = Arc::new(preview);
-                viewer.canvas.show_preview(texture(&preview, 0));
-                viewer.stack.set_visible_child_name("picture");
-                viewer.note_timing("preview");
+    fn play(self: &Rc<Self>, path: &Path, generation: u64) {
+        let media = gtk::MediaFile::for_filename(path);
+        let viewer = Rc::downgrade(self);
+        media.connect_error_notify(move |m| {
+            if let (Some(v), Some(e)) = (viewer.upgrade(), m.error()) {
+                if v.generation.get() == generation {
+                    v.show_error(e.message());
+                }
             }
         });
+        media.set_muted(self.video_muted.get());
+        media.set_loop(self.video_loop.get());
+        self.video.set_media_stream(Some(&media));
+        self.stack.set_visible_child_name("video");
+        self.update_title();
+    }
+
+    /// Has the pictures coming up made ready, mostly in the direction of travel.
+    fn read_ahead(&self) {
+        let files = self.files.borrow();
+        let len = files.len() as isize;
+        if len == 0 {
+            return;
+        }
+        let at = self.index.get() as isize;
+        let way = self.direction.get();
+        let mut seen = std::collections::HashSet::new();
+        let order = (0..=FLIP_AHEAD).chain((1..=FLIP_BEHIND).map(|d| -d));
+        let wanted: Vec<PathBuf> = order
+            .map(|distance| (at + distance * way).rem_euclid(len) as usize)
+            .filter(|&i| seen.insert(i) && kind_of(&files[i]) != Some(MediaKind::Video))
+            .map(|i| files[i].clone())
+            .collect();
+        self.loader.read_ahead(wanted);
     }
 
     fn note_timing(&self, what: &str) {
@@ -798,6 +891,7 @@ impl Viewer {
 
     fn present(self: &Rc<Self>, picture: Arc<Image>, generation: u64) {
         self.sharp.set(generation);
+        self.shown.set(generation);
         self.canvas.show_picture(Some(texture(&picture, 0)));
         if !self.in_grid() {
             self.stack.set_visible_child_name("picture");
@@ -1107,8 +1201,23 @@ impl Viewer {
                 Key::Escape if v.window.is_fullscreen() => "fullscreen",
                 _ => return glib::Propagation::Proceed,
             };
+            let repeat = v.held.replace(Some(key)) == Some(key);
+            if matches!(action, "previous" | "next") {
+                // Every picture passed gets seen: a held key waits for the screen.
+                if repeat && v.shown.get() != v.generation.get() {
+                    return glib::Propagation::Stop;
+                }
+                v.repeating.set(repeat);
+            }
             let _ = WidgetExt::activate_action(&v.window, &format!("win.{action}"), None);
+            v.repeating.set(false);
             glib::Propagation::Stop
+        });
+        let viewer = Rc::downgrade(self);
+        keys.connect_key_released(move |_, _, _, _| {
+            if let Some(v) = viewer.upgrade() {
+                v.held.set(None);
+            }
         });
         self.window.add_controller(keys);
 

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
 use periscope_core::{
-    decode, embedded_preview, info, natural_cmp, thumbnail, Error, Folder, Loader, PixelOrder, Sort,
+    decode, info, natural_cmp, quick_picture, thumbnail, Error, Folder, Loader, PixelOrder, Sort,
 };
 
 fn solid(w: u32, h: u32, colour: [u8; 4]) -> RgbaImage {
@@ -174,13 +174,16 @@ fn a_camera_preview_is_used_for_quick_display() {
     let (large, small) = (dir.path().join("l.jpg"), dir.path().join("s.jpg"));
     save_rgb(&large, 3000, 2000, ImageFormat::Jpeg);
     save_rgb(&small, 1200, 800, ImageFormat::Jpeg);
-    assert!(embedded_preview(&large).is_none());
+    // With nothing stored beside it, a large picture is decoded reduced.
+    let (reduced, complete) = quick_picture(&large).unwrap();
+    assert!((reduced.width, complete) == (1500, false));
+    let (whole, complete) = quick_picture(&small).unwrap();
+    assert!((whole.width, complete) == (1200, true));
     // Cameras append a smaller copy after the main picture.
     let mut both = std::fs::read(&large).unwrap();
     both.extend(std::fs::read(&small).unwrap());
     let path = dir.path().join("camera.jpg");
     std::fs::write(&path, both).unwrap();
-    assert_eq!(embedded_preview(&path).unwrap().width, 1200);
     assert_eq!(decode(&path).unwrap().width, 3000);
     assert_eq!(thumbnail(&path, 200).unwrap().width, 200);
 }
@@ -460,4 +463,45 @@ fn a_picture_with_no_width_is_an_error() {
     let path = dir.path().join("empty.pbm");
     std::fs::write(&path, b"P4 0 9\n").unwrap();
     assert!(decode(&path).is_err());
+}
+
+#[test]
+fn flipping_reads_ahead_and_falls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = (0..6)
+        .map(|i| dir.path().join(format!("{i}.png")))
+        .collect();
+    for file in &files {
+        solid(2600, 1300, [1, 2, 3, 255]).save(file).unwrap();
+    }
+    let loader = Loader::new(PixelOrder::Rgba);
+    assert!(loader.quick_ready(&files[5]).is_none());
+    loader.read_ahead(files.clone());
+    let start = std::time::Instant::now();
+    while files.iter().any(|f| loader.quick_ready(f).is_none()) {
+        assert!(start.elapsed().as_secs() < 30, "read-ahead did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (quick, complete) = loader.quick_ready(&files[5]).unwrap();
+    assert_eq!((quick.width, quick.height, complete), (2048, 1024, false));
+    // The full load is still the full picture.
+    assert_eq!(loader.load(&files[5]).unwrap().width, 2600);
+    assert!(loader.quick_ready(&files[5]).unwrap().1);
+
+    let other = dir.path().join("a.heic");
+    std::fs::write(&other, b"not something the core reads").unwrap();
+    assert!(matches!(loader.quick(&other), Err(Error::Unsupported)));
+    loader.set_fallback(Box::new(|_, max| {
+        let mut image = decode_tiny();
+        image.width = max.min(1);
+        Some(image)
+    }));
+    assert_eq!(loader.quick(&other).unwrap().0.width, 1);
+}
+
+fn decode_tiny() -> periscope_core::Image {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.png");
+    solid(1, 1, [0, 0, 0, 255]).save(&path).unwrap();
+    decode(&path).unwrap()
 }

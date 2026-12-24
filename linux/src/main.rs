@@ -23,6 +23,9 @@ fn main() -> glib::ExitCode {
     let started = Instant::now();
     // Start decoding the requested file while the window is still being built.
     let loader = Arc::new(Loader::new(PixelOrder::Rgba));
+    loader.set_fallback(Box::new(|path, max| {
+        window::system_load(path, Some(max as i32)).ok()
+    }));
     if let Some(path) = std::env::args_os().nth(1) {
         loader.prefetch([std::path::absolute(&path).unwrap_or_else(|_| path.into())]);
     }

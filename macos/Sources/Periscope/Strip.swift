@@ -92,6 +92,9 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         guard let cell = item as? Cell else { return item }
         let url = files[indexPath.item]
         cell.url = url
+        // Whatever the cell showed before is out of sight now.
+        cell.job?.cancel()
+        cell.job = nil
         cell.view.toolTip = url.lastPathComponent
         let video = Kind.of(url) == .video
         let symbol = video ? "play.rectangle" : "photo"
@@ -101,7 +104,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
             known?.image
             ?? NSImage(systemSymbolName: symbol, accessibilityDescription: url.lastPathComponent)
         if !video && known?.stamp != stamp {
-            queue.addOperation { [loader, weak self, weak cell] in
+            let job = BlockOperation { [loader, weak self, weak cell] in
                 guard let image = loader.thumbnail(url, size: 192) else { return }
                 let thumbnail = NSImage(cgImage: image, size: .zero)
                 DispatchQueue.main.async {
@@ -111,6 +114,8 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
                     if cell?.url == url { cell?.picture.image = thumbnail }
                 }
             }
+            cell.job = job
+            queue.addOperation(job)
         }
         return cell
     }
@@ -153,6 +158,8 @@ private final class Cell: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("thumbnail")
     let picture = NSImageView()
     var url: URL?
+    /// Making this cell's thumbnail.
+    var job: Operation?
 
     override func loadView() {
         view = NSView()

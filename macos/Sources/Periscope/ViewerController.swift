@@ -25,6 +25,17 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private let content = ContentView()
     /// Which change of picture the full-quality version has arrived for.
     private var sharp = 0
+    /// Screen-sized pictures made ready for flipping.
+    private static let flipAhead = 24
+    private static let flipBehind = 4
+    /// How long flipping must pause before full decodes and videos start.
+    private static let flipPause: TimeInterval = 0.15
+    /// Which change of picture has reached the screen.
+    private var shown = 0
+    /// The keypress being handled is a held key repeating.
+    private var repeating = false
+    /// Waits for flipping to pause before the slower work.
+    private var settle: DispatchWorkItem?
     private let playerView = AVPlayerView()
     private let message = NSTextField(wrappingLabelWithString: "")
     private var files: [URL] = []
@@ -180,6 +191,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         guard !files.isEmpty else { return }
         stopSlideshow()
         stopVideo()
+        loader.readAhead([])
         showOnly(grid)
         content.needsLayout = true
         content.layoutSubtreeIfNeeded()
@@ -225,14 +237,19 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
+    /// Puts the current file on screen: at once with whatever is ready, and in
+    /// full once no other change follows.
     private func show() {
         generation += 1
         let generation = generation
+        settle?.cancel()
         stopVideo()
         if !grid.isHidden { showOnly(pictureView) }
         fileWatch?.cancel()
         fileWatch = current.flatMap { watcher($0) }
         shownStamp = current.map(fileStamp) ?? ""
+        // Nothing but the pictures coming up should compete with this one.
+        loader.prefetch([])
 
         guard let url = current else {
             details.show([])
@@ -241,71 +258,134 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             return
         }
         updateTitle()
-        prefetch()
+        readAhead()
         strip.select(index)
-        showDetails()
 
         if Kind.of(url) == .video {
             pictureView.show(nil)
-            let item = AVPlayerItem(url: url)
-            statusObservation = item.observe(\.status) { [weak self] item, _ in
-                guard item.status == .failed else { return }
-                DispatchQueue.main.async {
+            showOnly(pictureView)
+            shown = generation
+        } else if let ready = loader.quickReady(url) {
+            showQuick(ready.picture, ready.complete, generation)
+        } else {
+            queue.async { [loader] in
+                let made = loader.quick(url)
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == generation else { return }
-                    self.showMessage(
-                        "macOS cannot play this video format yet.\n\(url.lastPathComponent)")
+                    if let made {
+                        self.showQuick(made.picture, made.complete, generation)
+                    } else {
+                        // The full load says what is wrong.
+                        self.loadFull(generation)
+                    }
                 }
             }
-            playerView.player = AVPlayer(playerItem: item)
-            playerView.player?.isMuted = muted
-            endObserver = NotificationCenter.default.addObserver(
-                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-            ) { [weak self] _ in
-                guard let self, self.repeats else { return }
-                self.playerView.player?.seek(to: .zero)
-                self.playerView.player?.play()
-            }
-            showOnly(playerView)
-            playerView.player?.play()
+        }
+
+        // Starting videos and full decodes would only be thrown away while the
+        // key is still down.
+        let work = DispatchWorkItem { [weak self] in self?.settled(generation) }
+        settle = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + (repeating ? Self.flipPause : 0), execute: work)
+    }
+
+    private func showQuick(_ picture: Picture, _ complete: Bool, _ generation: Int) {
+        if sharp == generation { return }
+        if complete {
+            present(picture, generation)
             return
         }
+        shown = generation
+        if !grid.isHidden { return }
+        showOnly(pictureView)
+        pictureView.show(picture.frames[0].image, preview: true)
+        noteTiming("preview")
+    }
 
-        if !loader.isCached(url) {
-            queue.async { [loader] in
-                guard let preview = loader.preview(url) else { return }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.generation == generation, self.sharp != generation,
-                        self.grid.isHidden
-                    else { return }
-                    self.showOnly(self.pictureView)
-                    self.pictureView.show(preview, preview: true)
-                }
-            }
+    private func noteTiming(_ what: String) {
+        if ProcessInfo.processInfo.environment["PERISCOPE_TIMING"] != nil {
+            let ms = -launched.timeIntervalSinceNow * 1000
+            FileHandle.standardError.write(Data("\(what) ready \(Int(ms)) ms after start\n".utf8))
         }
+    }
 
+    private func settled(_ generation: Int) {
+        guard self.generation == generation, grid.isHidden, let url = current else { return }
+        showDetails()
+        if Kind.of(url) == .video {
+            play(url, generation)
+            return
+        }
+        if loader.quickReady(url)?.complete != true { loadFull(generation) }
+        prefetch()
+    }
+
+    private func loadFull(_ generation: Int) {
+        guard let url = current else { return }
         queue.async { [loader] in
             let result = loader.load(url)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == generation else { return }
+                guard let self, self.generation == generation, self.sharp != generation else {
+                    return
+                }
                 switch result {
                 case .success(let picture):
-                    self.sharp = generation
-                    if !self.grid.isHidden { return }
-                    self.showOnly(self.pictureView)
-                    self.pictureView.show(picture.frames[0].image)
-                    self.updateTitle()
-                    if ProcessInfo.processInfo.environment["PERISCOPE_TIMING"] != nil {
-                        let ms = -launched.timeIntervalSinceNow * 1000
-                        FileHandle.standardError.write(
-                            Data("picture ready \(Int(ms)) ms after start\n".utf8))
-                    }
-                    if picture.frames.count > 1 { self.animate(picture, 0, generation) }
+                    self.present(picture, generation)
                 case .failure(let error):
+                    self.shown = generation
                     self.pictureView.show(nil)
                     self.showMessage(error.message)
                 }
             }
         }
+    }
+
+    private func present(_ picture: Picture, _ generation: Int) {
+        sharp = generation
+        shown = generation
+        if !grid.isHidden { return }
+        showOnly(pictureView)
+        pictureView.show(picture.frames[0].image)
+        updateTitle()
+        noteTiming("picture")
+        if picture.frames.count > 1 { animate(picture, 0, generation) }
+    }
+
+    private func play(_ url: URL, _ generation: Int) {
+        let item = AVPlayerItem(url: url)
+        statusObservation = item.observe(\.status) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async {
+                guard let self, self.generation == generation else { return }
+                self.showMessage(
+                    "macOS cannot play this video format yet.\n\(url.lastPathComponent)")
+            }
+        }
+        playerView.player = AVPlayer(playerItem: item)
+        playerView.player?.isMuted = muted
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.repeats else { return }
+            self.playerView.player?.seek(to: .zero)
+            self.playerView.player?.play()
+        }
+        showOnly(playerView)
+        playerView.player?.play()
+    }
+
+    /// Has the pictures coming up made ready, mostly in the direction of travel.
+    private func readAhead() {
+        let count = files.count
+        if count == 0 { return }
+        var seen = Set<Int>()
+        let order = Array(0...Self.flipAhead) + (1...Self.flipBehind).map { -$0 }
+        let wanted = order.compactMap { distance -> URL? in
+            let i = ((index + distance * direction) % count + count) % count
+            return seen.insert(i).inserted && Kind.of(files[i]) != .video ? files[i] : nil
+        }
+        loader.readAhead(wanted)
     }
 
     private func animate(_ picture: Picture, _ frame: Int, _ generation: Int) {
@@ -570,6 +650,13 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             return true
         }
         let shift = event.modifierFlags.contains(.shift)
+        // Every picture passed gets seen: a held key waits for the screen.
+        let flips = [123, 116, 51, 124, 121, 49].contains(event.keyCode) && !shift
+        if flips && event.isARepeat && shown != generation && playerView.player == nil {
+            return true
+        }
+        repeating = flips && event.isARepeat
+        defer { repeating = false }
         switch event.keyCode {
         case 123 where shift && playerView.player != nil: seek(-5)
         case 124 where shift && playerView.player != nil: seek(5)

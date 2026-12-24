@@ -15,6 +15,6 @@ mod update;
 pub use decode::{decode, Error, Frame, Image};
 pub use folder::{kind_of, natural_cmp, Folder, MediaKind, Sort};
 pub use info::info;
-pub use loader::{Loader, PixelOrder};
-pub use preview::{embedded_preview, thumbnail};
+pub use loader::{Fallback, Loader, PixelOrder};
+pub use preview::{quick as quick_picture, thumbnail};
 pub use update::{check as check_for_update, download as download_update, Package, Update};

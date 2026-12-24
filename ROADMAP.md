@@ -135,6 +135,7 @@ so no milestone is complete yet.
 - [x] Rotate, delete to trash, copy, drag and drop (drag and drop untested)
 - [x] Sort options, rename, live folder updates, slideshow, open with
 - [x] Updating from within the app
+- [x] Fast flipping with a held arrow key
 - [x] Details panel, keyboard shortcuts
 - [x] Window, panels and sort order remembered
 

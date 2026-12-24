@@ -68,6 +68,12 @@ Thumbnails that take over 0.04 s to make are kept, up to 256 MB, in `~/.cache/pe
 (Windows). Deleting a photo does not remove its thumbnail at once. Set `PERISCOPE_CACHE` to
 use another folder, or set it empty to keep nothing.
 
+## Flipping through
+
+Hold an arrow key and every picture goes by, as fast as the computer can read
+them. Screen-sized versions of the next two dozen are made ahead in the
+direction you are going, and the full picture loads when you stop.
+
 ## Updates
 
 Once a day Periscope asks GitHub whether there is a newer release. If there is,

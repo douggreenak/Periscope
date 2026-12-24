@@ -38,6 +38,7 @@ pub(crate) fn failed(e: impl fmt::Display) -> Error {
     Error::Failed(e.to_string())
 }
 
+#[derive(Clone)]
 pub struct Frame {
     /// `width * height * 4` bytes, premultiplied alpha, sRGB.
     pub pixels: Vec<u8>,
@@ -45,6 +46,7 @@ pub struct Frame {
     pub delay_ms: u32,
 }
 
+#[derive(Clone)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -219,7 +221,11 @@ fn cmyk_jpeg(data: &[u8]) -> Option<Image> {
 /// A JPEG decoded at a half, quarter or eighth of its size, the smallest that
 /// still has `max` pixels on its long side: much quicker for thumbnails.
 /// `None` leaves unusual files to the full decoder.
-pub(crate) fn jpeg_reduced(data: &[u8], max: u32) -> Option<Image> {
+pub(crate) fn jpeg_reduced(
+    data: &[u8],
+    max: u32,
+    fallback_orientation: Option<Orientation>,
+) -> Option<Image> {
     use jpeg_decoder::PixelFormat;
 
     let mut decoder = jpeg_decoder::Decoder::new(data);
@@ -251,6 +257,7 @@ pub(crate) fn jpeg_reduced(data: &[u8], max: u32) -> Option<Image> {
     let orientation = decoder
         .exif_data()
         .and_then(Orientation::from_exif_chunk)
+        .or(fallback_orientation)
         .unwrap_or(Orientation::NoTransforms);
     Some(upright(rgba, orientation))
 }

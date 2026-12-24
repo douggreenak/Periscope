@@ -32,10 +32,20 @@ void ps_loader_prefetch(const PsLoader *loader, const char *const *paths, size_t
 /* A cached small picture, `max` pixels on its long side. Status as for load. */
 PsImage *ps_loader_thumbnail(const PsLoader *loader, const char *path, uint32_t max,
                              int32_t *status);
-/* 1 if ps_loader_load would return at once. */
-int32_t ps_loader_is_cached(const PsLoader *loader, const char *path);
-/* The camera's own preview, to show while the full file decodes. May be NULL. */
-PsImage *ps_loader_preview(const PsLoader *loader, const char *path);
+/* Flipping through: screen-sized pictures, made ahead on several threads.
+   complete = 1 means there is nothing more to load. */
+/* Ready now, or NULL. */
+PsImage *ps_loader_quick_ready(const PsLoader *loader, const char *path, int32_t *complete);
+/* Made if need be; blocks. Status as for load. */
+PsImage *ps_loader_quick(const PsLoader *loader, const char *path, int32_t *status,
+                         int32_t *complete);
+void ps_loader_read_ahead(const PsLoader *loader, const char *const *paths, size_t count);
+/* A decoder for what the core cannot read: return ps_image_new(...) or NULL.
+   Called on the core's threads. */
+void ps_loader_set_fallback(const PsLoader *loader,
+                            PsImage *(*fallback)(const char *path, uint32_t max));
+/* width * height * 4 bytes of premultiplied pixels in the loader's order; copied. */
+PsImage *ps_image_new(uint32_t width, uint32_t height, const uint8_t *pixels);
 
 /* File details as lines of "label<TAB>value". Free with ps_string_free. */
 char *ps_info(const char *path);

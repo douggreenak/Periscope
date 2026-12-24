@@ -37,8 +37,14 @@ internal static unsafe class Native
     [DllImport(Dll)] public static extern uint ps_image_delay_ms(IntPtr image, nuint frame);
     [DllImport(Dll)] public static extern void ps_image_free(IntPtr image);
 
-    [DllImport(Dll)] public static extern int ps_loader_is_cached(IntPtr loader, [MarshalAs(Utf8)] string path);
-    [DllImport(Dll)] public static extern IntPtr ps_loader_preview(IntPtr loader, [MarshalAs(Utf8)] string path);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate IntPtr Fallback(IntPtr path, uint max);
+
+    [DllImport(Dll)] public static extern IntPtr ps_loader_quick_ready(IntPtr loader, [MarshalAs(Utf8)] string path, out int complete);
+    [DllImport(Dll)] public static extern IntPtr ps_loader_quick(IntPtr loader, [MarshalAs(Utf8)] string path, out int status, out int complete);
+    [DllImport(Dll)] public static extern void ps_loader_read_ahead(IntPtr loader, IntPtr* paths, nuint count);
+    [DllImport(Dll)] public static extern void ps_loader_set_fallback(IntPtr loader, Fallback fallback);
+    [DllImport(Dll)] public static extern IntPtr ps_image_new(uint width, uint height, byte* pixels);
     [DllImport(Dll)] public static extern IntPtr ps_loader_thumbnail(IntPtr loader, [MarshalAs(Utf8)] string path, uint max, out int status);
     [DllImport(Dll)] public static extern IntPtr ps_info([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern void ps_string_free(IntPtr text);
@@ -109,13 +115,25 @@ public sealed class Loader
 {
     private readonly IntPtr handle = Native.ps_loader_new(1);
 
-    public unsafe void Prefetch(IReadOnlyList<string> paths)
+    /// <summary>Kept alive for as long as the core may call it.</summary>
+    private static readonly Native.Fallback fallback = QuickFromWindows;
+
+    public Loader() => Native.ps_loader_set_fallback(handle, fallback);
+
+    public unsafe void Prefetch(IReadOnlyList<string> paths) =>
+        WithPaths(paths, (first, count) => Native.ps_loader_prefetch(handle, (IntPtr*)first, count));
+
+    /// <summary>Screen-sized pictures to make ready, most urgent first.</summary>
+    public unsafe void ReadAhead(IReadOnlyList<string> paths) =>
+        WithPaths(paths, (first, count) => Native.ps_loader_read_ahead(handle, (IntPtr*)first, count));
+
+    private static unsafe void WithPaths(IReadOnlyList<string> paths, Action<nint, nuint> call)
     {
         var pointers = paths.Select(Marshal.StringToCoTaskMemUTF8).ToArray();
         try
         {
             fixed (IntPtr* first = pointers)
-                Native.ps_loader_prefetch(handle, first, (nuint)pointers.Length);
+                call((nint)first, (nuint)pointers.Length);
         }
         finally
         {
@@ -131,13 +149,21 @@ public sealed class Loader
         throw new InvalidDataException("This file could not be read.");
     }
 
-    public bool IsCached(string path) => Native.ps_loader_is_cached(handle, path) != 0;
-
-    /// <summary>The camera's own preview, if the file has one.</summary>
-    public Task<Picture?> PreviewAsync(string path) => Task.Run(() =>
+    /// <summary>
+    /// A picture ready to show this instant, full or screen-sized. Complete
+    /// means there is nothing more to load.
+    /// </summary>
+    public (Picture Picture, bool Complete)? QuickReady(string path)
     {
-        var image = Native.ps_loader_preview(handle, path);
-        return image == IntPtr.Zero ? null : Take(image);
+        var image = Native.ps_loader_quick_ready(handle, path, out var complete);
+        return image == IntPtr.Zero ? null : (Take(image), complete != 0);
+    }
+
+    /// <summary>As QuickReady, but makes the picture if need be.</summary>
+    public Task<(Picture Picture, bool Complete)?> QuickAsync(string path) => Task.Run<(Picture, bool)?>(() =>
+    {
+        var image = Native.ps_loader_quick(handle, path, out _, out var complete);
+        return image == IntPtr.Zero ? null : (Take(image), complete != 0);
     });
 
     /// <summary>A small picture from the core, or null if it cannot make one.</summary>
@@ -170,6 +196,44 @@ public sealed class Loader
             return new Picture(width, height, frames);
         }
         finally { Native.ps_image_free(image); }
+    }
+
+    /// <summary>
+    /// Quick pictures of what only Windows reads, for the core's read-ahead.
+    /// Runs on its threads, so nothing may be thrown.
+    /// </summary>
+    private static unsafe IntPtr QuickFromWindows(IntPtr path, uint max)
+    {
+        try
+        {
+            var name = Marshal.PtrToStringUTF8(path)!;
+            var file = StorageFile.GetFileFromPathAsync(name).AsTask().GetAwaiter().GetResult();
+            using var stream = file.OpenReadAsync().AsTask().GetAwaiter().GetResult();
+            var decoder = BitmapDecoder.CreateAsync(stream).AsTask().GetAwaiter().GetResult();
+            var scale = Math.Min(1.0, (double)max / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = Math.Max(1, (uint)(decoder.PixelWidth * scale)),
+                ScaledHeight = Math.Max(1, (uint)(decoder.PixelHeight * scale)),
+                InterpolationMode = BitmapInterpolationMode.Fant,
+            };
+            var data = decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform,
+                ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb)
+                .AsTask().GetAwaiter().GetResult();
+            // The size asked for is before any turning.
+            var turned = decoder.OrientedPixelWidth != decoder.PixelWidth;
+            var width = turned ? transform.ScaledHeight : transform.ScaledWidth;
+            var height = turned ? transform.ScaledWidth : transform.ScaledHeight;
+            var pixels = data.DetachPixelData();
+            if (pixels.Length != width * height * 4) return IntPtr.Zero;
+            fixed (byte* first = pixels)
+                return Native.ps_image_new(width, height, first);
+        }
+        catch (Exception)
+        {
+            return IntPtr.Zero;
+        }
     }
 
     /// <summary>Windows codecs cover HEIC, AVIF and more, where installed.</summary>

@@ -37,6 +37,14 @@ public sealed partial class MainWindow : Window
     private bool isPreview;
     /// <summary>Which change of picture the full version has arrived for.</summary>
     private int sharp;
+    /// <summary>Which change of picture has reached the screen.</summary>
+    private int shown;
+    /// <summary>The keypress being handled is a held key repeating.</summary>
+    private bool repeating;
+    /// <summary>Waits for flipping to pause before the slower work.</summary>
+    private readonly DispatcherTimer settle = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    /// <summary>Screen-sized pictures made ready for flipping.</summary>
+    private const int FlipAhead = 24, FlipBehind = 4;
     private readonly SemaphoreSlim thumbnailSlots = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 6));
     /// <summary>Each with the state of the file it was made from.</summary>
     private readonly Dictionary<string, (ImageSource Image, string Stamp)> thumbnails = new();
@@ -65,6 +73,7 @@ public sealed partial class MainWindow : Window
                 ShowMessage("Windows cannot play this video. A codec may be missing.");
         });
         timer.Tick += (_, _) => NextFrame();
+        settle.Tick += (_, _) => Settled();
         slideshow.Tick += (_, _) =>
         {
             // A video plays to its end before the show moves on.
@@ -224,6 +233,16 @@ public sealed partial class MainWindow : Window
         if (asking) return;
         var handled = true;
         var video = Player.Visibility == Visibility.Visible;
+        // Every picture passed gets seen: a held key waits for the screen.
+        var flips = !InGrid && !Down(VirtualKey.Control) && !Down(VirtualKey.Shift) && !video &&
+            e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.PageUp or
+                VirtualKey.PageDown or VirtualKey.Back or VirtualKey.Space;
+        repeating = flips && e.KeyStatus.WasKeyDown;
+        if (repeating && shown != generation)
+        {
+            e.Handled = true;
+            return;
+        }
         if (InGrid && !Down(VirtualKey.Control))
         {
             // Arrows move about the grid; act on the highlighted file.
@@ -289,6 +308,7 @@ public sealed partial class MainWindow : Window
             case VirtualKey.I: ToggleDetails(); break;
             default: handled = false; break;
         }
+        repeating = false;
         e.Handled = handled;
     }
 
@@ -422,6 +442,8 @@ public sealed partial class MainWindow : Window
     {
         if (files.Count == 0) return;
         StopSlideshow();
+        loader.ReadAhead(Array.Empty<string>());
+        settle.Stop();
         ++generation;
         timer.Stop();
         player.Pause();
@@ -615,14 +637,21 @@ public sealed partial class MainWindow : Window
         ShowOnly(Message);
     }
 
-    private async void Show()
+    /// <summary>
+    /// Puts the current file on screen: at once with whatever is ready, and in
+    /// full once no other change follows.
+    /// </summary>
+    private void Show()
     {
         var wanted = ++generation;
+        settle.Stop();
         timer.Stop();
         player.Pause();
         player.Source = null;
         HideGrid();
-        shownStamp = CurrentFile is { } shown ? Stamp(shown) : "";
+        shownStamp = CurrentFile is { } onScreen ? Stamp(onScreen) : "";
+        // Nothing but the pictures coming up should compete with this one.
+        loader.Prefetch(Array.Empty<string>());
 
         if (CurrentFile is not { } file)
         {
@@ -633,70 +662,132 @@ public sealed partial class MainWindow : Window
             return;
         }
         UpdateTitle();
-        Prefetch();
+        ReadAhead();
         Strip.SelectedIndex = index;
         Strip.ScrollIntoView(file, ScrollIntoViewAlignment.Default);
         // Once the row is laid out, bring the current thumbnail to the middle.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             (Strip.ContainerFromIndex(index) as ListViewItem)?.StartBringIntoView(
                 new BringIntoViewOptions { HorizontalAlignmentRatio = 0.5, AnimationDesired = false }));
-        ShowDetails();
 
         if (Native.KindOf(file) == Kind.Video)
         {
             picture = null;
             Photo.Source = null;
-            player.Source = MediaSource.CreateFromUri(new Uri(file));
-            ShowOnly(Player);
-            return;
-        }
-
-        if (!loader.IsCached(file)) ShowPreview(file, wanted);
-
-        try
-        {
-            var loaded = await loader.LoadAsync(file);
-            if (wanted != generation) return;
-            sharp = wanted;
-            isPreview = false;
-            picture = loaded;
-            frame = 0;
-            turns = 0;
             ShowOnly(Scroller);
-            Draw();
-            Fit();
-            UpdateTitle();
-            if (Environment.GetEnvironmentVariable("PERISCOPE_TIMING") != null)
-            {
-                var ms = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
-                File.AppendAllText(Path.Combine(Path.GetTempPath(), "periscope-timing.log"),
-                    $"picture ready {ms:F0} ms after start{Environment.NewLine}");
-            }
-            if (loaded.Frames.Count > 1)
-            {
-                timer.Interval = TimeSpan.FromMilliseconds(loaded.Frames[0].DelayMs);
-                timer.Start();
-            }
+            shown = wanted;
         }
-        catch (Exception e)
-        {
-            if (wanted != generation) return;
-            picture = null;
-            ShowMessage(e is InvalidDataException ? e.Message : "This file could not be shown.");
-        }
+        else if (loader.QuickReady(file) is { } ready)
+            ShowQuick(ready.Picture, ready.Complete, wanted);
+        else
+            MakeQuick(file, wanted);
+
+        // Starting videos and full decodes would only be thrown away while the
+        // key is still down.
+        if (repeating) settle.Start();
+        else Settled();
     }
 
-    private async void ShowPreview(string file, int wanted)
+    private async void MakeQuick(string file, int wanted)
     {
-        var preview = await loader.PreviewAsync(file);
-        if (preview == null || wanted != generation || sharp == wanted) return;
+        var made = await loader.QuickAsync(file);
+        if (wanted != generation) return;
+        if (made is { } quick) ShowQuick(quick.Picture, quick.Complete, wanted);
+        // The full load says what is wrong.
+        else LoadFull(wanted);
+    }
+
+    private void ShowQuick(Picture quick, bool complete, int wanted)
+    {
+        if (sharp == wanted) return;
+        if (complete)
+        {
+            Present(quick, wanted);
+            return;
+        }
+        shown = wanted;
         isPreview = true;
-        picture = preview;
+        picture = quick;
         frame = 0;
         turns = 0;
         ShowOnly(Scroller);
         Draw();
         Fit();
+        NoteTiming("preview");
+    }
+
+    private void Settled()
+    {
+        settle.Stop();
+        if (InGrid || CurrentFile is not { } file) return;
+        ShowDetails();
+        if (Native.KindOf(file) == Kind.Video)
+        {
+            player.Source = MediaSource.CreateFromUri(new Uri(file));
+            ShowOnly(Player);
+            return;
+        }
+        if (loader.QuickReady(file) is not { Complete: true }) LoadFull(generation);
+        Prefetch();
+    }
+
+    private async void LoadFull(int wanted)
+    {
+        if (CurrentFile is not { } file) return;
+        try
+        {
+            var loaded = await loader.LoadAsync(file);
+            if (wanted != generation || sharp == wanted) return;
+            Present(loaded, wanted);
+        }
+        catch (Exception e)
+        {
+            if (wanted != generation) return;
+            shown = wanted;
+            picture = null;
+            ShowMessage(e is InvalidDataException ? e.Message : "This file could not be shown.");
+        }
+    }
+
+    private void Present(Picture loaded, int wanted)
+    {
+        sharp = shown = wanted;
+        isPreview = false;
+        picture = loaded;
+        frame = 0;
+        turns = 0;
+        ShowOnly(Scroller);
+        Draw();
+        Fit();
+        UpdateTitle();
+        NoteTiming("picture");
+        if (loaded.Frames.Count > 1)
+        {
+            timer.Interval = TimeSpan.FromMilliseconds(loaded.Frames[0].DelayMs);
+            timer.Start();
+        }
+    }
+
+    private static void NoteTiming(string what)
+    {
+        if (Environment.GetEnvironmentVariable("PERISCOPE_TIMING") == null) return;
+        var ms = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
+        File.AppendAllText(Path.Combine(Path.GetTempPath(), "periscope-timing.log"),
+            $"{what} ready {ms:F0} ms after start{Environment.NewLine}");
+    }
+
+    /// <summary>Has the pictures coming up made ready, mostly in the direction of travel.</summary>
+    private void ReadAhead()
+    {
+        var wanted = new List<string>();
+        var seen = new HashSet<int>();
+        for (var step = 0; step <= FlipAhead + FlipBehind; step++)
+        {
+            var distance = step <= FlipAhead ? step : FlipAhead - step;
+            var i = ((index + distance * direction) % files.Count + files.Count) % files.Count;
+            if (seen.Add(i) && Native.KindOf(files[i]) != Kind.Video) wanted.Add(files[i]);
+        }
+        loader.ReadAhead(wanted);
     }
 
     private void FillThumbnail(ContainerContentChangingEventArgs e)

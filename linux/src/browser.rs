@@ -2,6 +2,7 @@
 //! it, sharing one list and one selection.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use gtk::prelude::*;
@@ -11,17 +12,22 @@ use periscope_core::{kind_of, Loader, MediaKind};
 use crate::window::texture;
 
 const SIZE: u32 = 192;
-/// Older requests than this have long since scrolled out of sight.
-const MAX_QUEUE: usize = 300;
 
-type Job = (PathBuf, glib::SendWeakRef<gtk::Image>);
+struct Job {
+    position: u32,
+    path: PathBuf,
+    target: glib::SendWeakRef<gtk::Image>,
+}
 
-/// Newest request first, so what is on screen now is drawn before what
-/// scrolled past.
+/// Thumbnails waiting to be made. In the row the ones nearest the selection
+/// come first, as the list asks for many that are out of sight. The grid is
+/// scrolled freely, so there the newest request is the likeliest on screen.
 #[derive(Default)]
 struct Queue {
     jobs: Mutex<Vec<Job>>,
     ready: Condvar,
+    /// The selection, or `u32::MAX` while the grid is up.
+    near: AtomicU32,
 }
 
 pub struct Browser {
@@ -31,6 +37,7 @@ pub struct Browser {
     grid_list: gtk::GridView,
     names: gtk::StringList,
     selection: gtk::SingleSelection,
+    queue: Arc<Queue>,
 }
 
 impl Browser {
@@ -77,6 +84,7 @@ impl Browser {
             grid_list,
             names,
             selection,
+            queue,
         }
     }
 
@@ -101,6 +109,7 @@ impl Browser {
     }
 
     pub fn select(&self, index: usize) {
+        self.queue.near.store(index as u32, Ordering::Relaxed);
         if (index as u32) < self.names.n_items() {
             self.selection.set_selected(index as u32);
             reveal(&self.strip_list, &self.selection, |list, at| {
@@ -111,6 +120,7 @@ impl Browser {
 
     /// Scrolls the grid to the selection and gives it the keyboard.
     pub fn enter_grid(&self) {
+        self.queue.near.store(u32::MAX, Ordering::Relaxed);
         reveal(&self.grid_list, &self.selection, |grid, at| {
             grid.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
             grid.grab_focus();
@@ -171,10 +181,14 @@ fn factory(queue: &Arc<Queue>, width: i32, height: i32) -> gtk::SignalListItemFa
         }
         image.set_icon_name(Some("image-x-generic-symbolic"));
         let mut jobs = queue.jobs.lock().unwrap();
-        jobs.push((path, image.downgrade().into()));
-        if jobs.len() > MAX_QUEUE {
-            jobs.remove(0);
-        }
+        // Widgets are reused, and only each one's latest file matters. This
+        // also keeps the queue no longer than the number of widgets.
+        jobs.retain(|j| j.target.upgrade().is_some_and(|t| t != image));
+        jobs.push(Job {
+            position: item.position(),
+            path,
+            target: image.downgrade().into(),
+        });
         queue.ready.notify_one();
     });
     factory
@@ -186,11 +200,17 @@ fn uri(path: &Path) -> String {
 
 fn worker(queue: &Queue, loader: &Loader) {
     loop {
-        let (path, target) = {
+        let Job { path, target, .. } = {
             let mut jobs = queue.jobs.lock().unwrap();
             loop {
-                match jobs.pop() {
-                    Some(job) => break job,
+                let near = queue.near.load(Ordering::Relaxed);
+                let next = if near == u32::MAX {
+                    jobs.len().checked_sub(1)
+                } else {
+                    (0..jobs.len()).min_by_key(|&i| jobs[i].position.abs_diff(near))
+                };
+                match next {
+                    Some(i) => break jobs.remove(i),
                     None => jobs = queue.ready.wait(jobs).unwrap(),
                 }
             }
