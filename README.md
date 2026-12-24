@@ -2,8 +2,19 @@
 
 A very fast photo and video viewer with a native interface on Linux, macOS and Windows.
 
-**Status:** early. All three apps open, browse and play files, with a thumbnail strip and a
-details panel, but there are no packaged releases yet. See the [roadmap](ROADMAP.md).
+**Status:** early. Builds for all three systems are on the
+[releases page](https://github.com/douggreenak/Periscope/releases); they are not signed yet.
+See the [roadmap](ROADMAP.md).
+
+Periscope is a viewer and deliberately edits nothing. It can hand the current file to another
+app with *Open With*.
+
+- Opens a file and moves through its folder, or opens a folder as a grid of thumbnails.
+- Reads ahead, and shows a camera's own preview while the full picture decodes.
+- Follows the folder as files are added, removed, renamed or written again, so a new export
+  appears without reopening.
+- Sorts by name, date changed or size; renames without touching the extension; moves to trash.
+- Slideshow, full screen, details from EXIF, and colour profiles converted to sRGB.
 
 | | Interface | Video |
 |---|---|---|
@@ -34,6 +45,12 @@ SRW and X3F show the camera's preview. When that preview is under 1600 pixels or
 as with the Hasselblad 3FR, Epson ERF and Olympus ORF samples, Periscope develops the
 picture from the sensor data itself. That is slower (about 2 s for 39 MP, 0.3 s for 7 MP on
 the development machine) and plainer than the camera's own rendering.
+
+## Damaged files
+
+A file that cannot be read shows a message. Headers claiming impossible sizes are refused
+before any memory is set aside, and the decoders are exercised with randomly damaged files
+(`core/examples/fuzz.rs`).
 
 ## Thumbnail cache
 

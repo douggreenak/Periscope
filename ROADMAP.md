@@ -80,6 +80,10 @@ First builds, on test machines that are not the reference laptop:
 | Start to first picture, Windows (i7-6700, over Remote Desktop) | about 600 ms warm, 1600 ms first run |
 | Start to first picture, macOS (VM without graphics acceleration) | 1800 to 2000 ms |
 
+Since those first builds, on the development machine with a 24 MP JPEG: decoding takes about
+160 ms (195 ms if rotated with a colour profile, down from 380), a thumbnail from a camera's
+embedded one about 1 ms (from 200), and listing a folder of 20,000 files 14 ms (from 57).
+
 A faster JPEG library would not close the gap: libjpeg-turbo takes 174 ms for the same file
 on this CPU, and 141 ms even at half size. Showing the camera's preview first is what helps.
 
@@ -111,12 +115,13 @@ so no milestone is complete yet.
 - [ ] AVIF, JPEG XL, HEIC, TIFF, SVG, PSD, EXR, HDR
 - [ ] RAW with preview first (done), full decode on demand (only when the preview is poor)
 - [x] Animation
-- [ ] Sample-file test collection and decoder fuzzing (random-damage stress example exists)
+- [x] Format comparison against other decoders (`tools/corpus.py`) and random-damage fuzzing
+- [ ] Sample-file collection checked in CI
 
 **Exit:** every image row in the format table passes.
 
 ### M3: Video
-- [ ] Play, pause, seek, volume, loop, frame step
+- [ ] Play, pause, seek, volume, loop (done), frame step
 - [ ] Hardware decoding with software fallback
 - [ ] Subtitles and audio track selection
 - [ ] Video thumbnails (Windows only so far)
@@ -126,11 +131,11 @@ so no milestone is complete yet.
 ### M4: Browsing and file actions
 - [x] Thumbnail strip
 - [x] Thumbnail cache on disk (slow thumbnails only)
-- [ ] Thumbnail grid
+- [x] Thumbnail grid
 - [x] Rotate, delete to trash, copy, drag and drop (drag and drop untested)
-- [ ] Sort options, rename
+- [x] Sort options, rename, live folder updates, slideshow, open with
 - [x] Details panel, keyboard shortcuts
-- [ ] Settings
+- [x] Window, panels and sort order remembered
 
 **Exit:** Linux feature set for 1.0 is complete.
 
@@ -143,18 +148,19 @@ so no milestone is complete yet.
 
 ### M6: Windows
 - [x] WinUI 3 front end
-- [ ] File associations, shell integration
+- [ ] File associations (the installer registers them; untested), shell integration
 - [ ] Signed installer (needs a code-signing certificate)
 
 **Exit:** matches the Linux feature set.
 
 ### M7: Release 1.0
-- [ ] Flatpak, .deb, .dmg, Windows installer and winget
+- [x] .deb, tar.gz, .dmg and Windows installer, built by CI from a version tag
+- [ ] Flatpak and winget
 - [ ] Accessibility and translation pass
 - [ ] Website and documentation
 
 ### After 1.0
-HDR display output, side-by-side compare, rating and culling, simple edits, slideshows.
+HDR display output, side-by-side compare, rating and culling. Editing stays out of scope.
 
 ## Risks
 

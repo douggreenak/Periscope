@@ -6,6 +6,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
+type ZoomReport = Box<dyn Fn(Option<u32>)>;
+
 mod imp {
     use super::*;
 
@@ -21,7 +23,7 @@ mod imp {
         /// A stand-in for a larger picture, so it may be drawn bigger than it is.
         pub preview: Cell<bool>,
         /// Told the zoom, in percent of actual size, when it changes.
-        pub on_zoom: RefCell<Option<Box<dyn Fn(Option<u32>)>>>,
+        pub on_zoom: RefCell<Option<super::ZoomReport>>,
         pub reported: Cell<Option<u32>>,
     }
 
