@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs><clipPath id="tile"><rect x="8" y="8" width="112" height="112" rx="26"/></clipPath></defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#12212e"/>
+  <path d="M84.0 64.0L104.7 38.6A48 48 0 0 1 106.4 86.5L74.0 81.3Z" fill="#ef6f6c" stroke="#12212e" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M74.0 81.3L106.4 86.5A48 48 0 0 1 65.7 112.0L54.0 81.3Z" fill="#f2a154" stroke="#12212e" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M54.0 81.3L65.7 112.0A48 48 0 0 1 23.3 89.4L44.0 64.0Z" fill="#f2c14e" stroke="#12212e" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M44.0 64.0L23.3 89.4A48 48 0 0 1 21.6 41.5L54.0 46.7Z" fill="#5bb98c" stroke="#12212e" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M54.0 46.7L21.6 41.5A48 48 0 0 1 62.3 16.0L74.0 46.7Z" fill="#2a86b5" stroke="#12212e" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M74.0 46.7L62.3 16.0A48 48 0 0 1 104.7 38.6L84.0 64.0Z" fill="#7b6bb5" stroke="#12212e" stroke-width="2.5" stroke-linejoin="round"/>
+  
+</svg>
