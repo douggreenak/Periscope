@@ -50,17 +50,25 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             (None, _) => return Ordering::Less,
             (_, None) => return Ordering::Greater,
             (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut digits = String::new();
-                    while let Some(c) = it.next_if(char::is_ascii_digit) {
-                        digits.push(c);
+                // Compare the numbers: leading zeros aside, the longer run of
+                // digits is larger, else the first digit that differs decides.
+                while x.next_if_eq(&'0').is_some() {}
+                while y.next_if_eq(&'0').is_some() {}
+                let mut first_difference = Ordering::Equal;
+                loop {
+                    let (m, n) = (
+                        x.next_if(char::is_ascii_digit),
+                        y.next_if(char::is_ascii_digit),
+                    );
+                    match (m, n) {
+                        (Some(m), Some(n)) => first_difference = first_difference.then(m.cmp(&n)),
+                        (Some(_), None) => return Ordering::Greater,
+                        (None, Some(_)) => return Ordering::Less,
+                        (None, None) => break,
                     }
-                    digits.trim_start_matches('0').to_string()
-                };
-                let (m, n) = (take(&mut x), take(&mut y));
-                match m.len().cmp(&n.len()).then_with(|| m.cmp(&n)) {
-                    Ordering::Equal => {}
-                    other => return other,
+                }
+                if first_difference != Ordering::Equal {
+                    return first_difference;
                 }
             }
             (Some(c), Some(d)) => match c.to_lowercase().cmp(d.to_lowercase()) {
@@ -96,13 +104,21 @@ impl Folder {
         let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
             Ok(entries) => entries
                 .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| {
-                    let hidden = p
-                        .file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with('.'));
-                    !hidden && kind_of(p).is_some() && p.is_file()
+                .filter(|e| {
+                    let name = e.file_name();
+                    let hidden = name.as_encoded_bytes().starts_with(b".");
+                    if hidden || kind_of(Path::new(&name)).is_none() {
+                        return false;
+                    }
+                    // The listing already says what most entries are; only
+                    // links need another look.
+                    match e.file_type() {
+                        Ok(t) if t.is_symlink() => e.path().is_file(),
+                        Ok(t) => t.is_file(),
+                        Err(_) => false,
+                    }
                 })
+                .map(|e| e.path())
                 .collect(),
             // A file can be readable inside a folder that cannot be listed.
             Err(_) if !is_dir => Vec::new(),

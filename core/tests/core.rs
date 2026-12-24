@@ -359,3 +359,39 @@ fn a_padded_camera_thumbnail_is_used_without_its_bars() {
         );
     }
 }
+
+#[test]
+fn numbers_in_names_compare_by_value() {
+    let mut names = vec![
+        "s10e2",
+        "s2e10",
+        "s2e9",
+        "s02e11",
+        "n99999999999999999999999",
+        "n100000000000000000000000",
+        "v007",
+        "v7",
+        "v8",
+        "x0",
+        "x",
+        "x00a",
+    ];
+    names.sort_by(|a, b| natural_cmp(a, b));
+    assert_eq!(
+        names,
+        [
+            "n99999999999999999999999",
+            "n100000000000000000000000",
+            "s2e9",
+            "s2e10",
+            "s02e11",
+            "s10e2",
+            "v007",
+            "v7",
+            "v8",
+            "x",
+            "x0",
+            "x00a",
+        ]
+    );
+}
