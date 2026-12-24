@@ -17,6 +17,8 @@ use crate::update;
 const PICTURES_AHEAD: isize = 3;
 const PICTURES_BEHIND: isize = 1;
 /// Screen-sized pictures made ready for flipping.
+/// How near the bottom of the screen brings up the thumbnail row.
+const REVEAL: i32 = 110;
 const FLIP_AHEAD: isize = 24;
 const FLIP_BEHIND: isize = 4;
 /// How long flipping must pause before full decodes and videos start.
@@ -149,6 +151,11 @@ impl Viewer {
         menu_button.set_menu_model(Some(&menu));
         header.pack_end(&menu_button);
         header.pack_end(&button(
+            "view-fullscreen-symbolic",
+            "Full Screen (F)",
+            "win.fullscreen",
+        ));
+        header.pack_end(&button(
             "user-trash-symbolic",
             "Move to Trash (Del)",
             "win.trash",
@@ -211,9 +218,35 @@ impl Viewer {
             .title("Periscope")
             .content(&view)
             .build();
+        // In full screen the picture has it all; the thumbnail row slides over
+        // it while the pointer is near the bottom.
+        let motion = gtk::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (bars, over) = (view.clone(), window.clone());
+        motion.connect_motion(move |_, _, y| {
+            if over.is_fullscreen() {
+                let near = y > f64::from(over.height() - REVEAL);
+                bars.set_reveal_bottom_bars(near);
+            }
+        });
+        window.add_controller(motion);
+        let row = browser.strip.clone();
         window.connect_fullscreened_notify(move |w| {
-            view.set_reveal_top_bars(!w.is_fullscreen());
-            view.set_reveal_bottom_bars(!w.is_fullscreen());
+            let full = w.is_fullscreen();
+            view.set_extend_content_to_bottom_edge(full);
+            if full {
+                w.add_css_class("showing");
+            } else {
+                w.remove_css_class("showing");
+            }
+            view.set_reveal_top_bars(!full);
+            view.set_reveal_bottom_bars(!full);
+            // Over the picture the row needs a background of its own.
+            if full {
+                row.add_css_class("background");
+            } else {
+                row.remove_css_class("background");
+            }
         });
 
         let viewer = Rc::new(Viewer {

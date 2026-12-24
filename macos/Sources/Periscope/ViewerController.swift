@@ -2,7 +2,9 @@ import AVKit
 import AppKit
 import UniformTypeIdentifiers
 
-final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation {
+final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation,
+    NSWindowDelegate
+{
     private let loader: Loader
     private let pictureView = PictureView()
     private let strip: Strip
@@ -56,6 +58,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         window.collectionBehavior = .fullScreenPrimary
+        window.acceptsMouseMovedEvents = true
         window.minSize = NSSize(width: 400, height: 300)
         window.center()
         window.setFrameAutosaveName("Viewer")
@@ -90,6 +93,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             message.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -40),
         ])
         window.contentView = content
+        window.delegate = self
 
         let toolbar = NSToolbar(identifier: "viewer")
         toolbar.delegate = self
@@ -100,6 +104,23 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        content.fullScreen = true
+        window?.backgroundColor = .black
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        content.fullScreen = false
+        window?.backgroundColor = .windowBackgroundColor
+    }
+
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        [.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar]
+    }
 
     var current: URL? { files.indices.contains(index) ? files[index] : nil }
 
@@ -706,12 +727,16 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         ("grid", "Grid", "square.grid.2x2", #selector(toggleGrid(_:))),
         ("rotate", "Rotate", "rotate.right", #selector(rotateRight(_:))),
         ("trash", "Move to Trash", "trash", #selector(moveToTrash(_:))),
+        (
+            "fullscreen", "Full Screen", "arrow.up.left.and.arrow.down.right",
+            #selector(NSWindow.toggleFullScreen(_:))
+        ),
     ]
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .init("previous"), .init("next"), .flexibleSpace, .init("grid"), .init("rotate"),
-            .init("trash"),
+            .init("trash"), .init("fullscreen"),
         ]
     }
 
@@ -743,6 +768,38 @@ private final class ContentView: NSView {
     var strip: NSView?
     var details: NSView?
     var onDrop: ((URL) -> Void)?
+    /// In full screen the row lies over the picture, out of sight until the
+    /// pointer comes near the bottom.
+    var fullScreen = false {
+        didSet {
+            revealed = false
+            (strip as? NSScrollView)?.drawsBackground = fullScreen
+            needsLayout = true
+        }
+    }
+    private var revealed = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach { removeTrackingArea($0) }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard fullScreen, let strip else { return }
+        let near = convert(event.locationInWindow, from: nil).y < Strip.height + 24
+        if near == revealed { return }
+        revealed = near
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            strip.animator().setFrameOrigin(
+                NSPoint(x: 0, y: near ? 0 : -Strip.height))
+        }
+    }
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 1100, height: 760))
@@ -754,7 +811,11 @@ private final class ContentView: NSView {
     override func layout() {
         super.layout()
         var area = safeAreaRect
-        if let strip, !strip.isHidden {
+        if fullScreen {
+            strip?.frame = NSRect(
+                x: 0, y: revealed ? 0 : -Strip.height, width: bounds.width, height: Strip.height)
+            area = bounds
+        } else if let strip, !strip.isHidden {
             strip.frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: Strip.height)
             area.origin.y += Strip.height
             area.size.height -= Strip.height

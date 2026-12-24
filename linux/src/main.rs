@@ -35,6 +35,18 @@ fn main() -> glib::ExitCode {
         .build();
 
     let viewer: Rc<RefCell<Option<Rc<window::Viewer>>>> = Rc::default();
+    app.connect_startup(|_| {
+        // Full screen surrounds the picture with black, whatever the theme.
+        let style = gtk::CssProvider::new();
+        style.load_from_string("window.showing { background: black; }");
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &style,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    });
     let get = move |app: &adw::Application| {
         // Reuse the window while it is open.
         let existing = viewer

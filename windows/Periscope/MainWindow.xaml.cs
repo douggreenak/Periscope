@@ -135,15 +135,38 @@ public sealed partial class MainWindow : Window
     {
         var full = IsFullScreen;
         TitleBar.Visibility = Bar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
-        Strip.Visibility = settings.Thumbnails && !full && !InGrid ? Visibility.Visible : Visibility.Collapsed;
+        // In full screen the row lies over the picture, and shows only while
+        // the pointer is near the bottom.
+        Root.Background = new SolidColorBrush(full ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.Transparent);
+        Grid.SetRow(Strip, full ? 2 : 3);
+        Strip.VerticalAlignment = VerticalAlignment.Bottom;
+        Strip.Background = full
+            ? (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"]
+            : null;
+        Strip.Visibility = settings.Thumbnails && !InGrid && (!full || revealed)
+            ? Visibility.Visible : Visibility.Collapsed;
         var details = settings.Details && !slideshow.IsEnabled && !InGrid;
         Details.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         // The panel sits beside the picture, not over it.
         Stage.Margin = new Thickness(0, 0, details ? Details.Width : 0, 0);
     }
 
+    /// <summary>The pointer is near the bottom in full screen.</summary>
+    private bool revealed;
+
     private void Wire()
     {
+        FullButton.Click += (_, _) => ToggleFullScreen();
+        Root.PointerMoved += (_, e) =>
+        {
+            if (!IsFullScreen) return;
+            var near = e.GetCurrentPoint(Root).Position.Y > Root.ActualHeight - 110;
+            if (near == revealed) return;
+            revealed = near;
+            ApplyLayout();
+            // It was not laid out while hidden.
+            if (near && CurrentFile is { } file) Strip.ScrollIntoView(file);
+        };
         OpenButton.Click += (_, _) => ChooseFile();
         PreviousButton.Click += (_, _) => Go(index - 1);
         NextButton.Click += (_, _) => Go(index + 1);
@@ -994,6 +1017,7 @@ public sealed partial class MainWindow : Window
     {
         var full = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
         AppWindow.SetPresenter(full ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
+        revealed = false;
         if (!full) StopSlideshow();
         ApplyLayout();
     }

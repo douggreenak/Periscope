@@ -32,6 +32,11 @@
             <AppBarSeparator />
             <AppBarButton x:Name="RotateButton" Icon="Rotate" Label="Rotate" ToolTipService.ToolTip="Rotate (R)" />
             <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Delete" ToolTipService.ToolTip="Move to Recycle Bin (Del)" />
+            <AppBarButton x:Name="FullButton" Label="Full screen" ToolTipService.ToolTip="Full screen (F)">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE740;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <CommandBar.SecondaryCommands>
                 <AppBarButton x:Name="StripButton" Label="Thumbnails (T)" />
                 <AppBarButton x:Name="DetailsButton" Label="Details (I)" />
@@ -62,7 +67,7 @@
             </CommandBar.SecondaryCommands>
         </CommandBar>
 
-        <ListView x:Name="Strip" Grid.Row="3" Height="96" SelectionMode="Single" IsItemClickEnabled="True"
+        <ListView x:Name="Strip" Grid.Row="3" Height="96" Canvas.ZIndex="1" SelectionMode="Single" IsItemClickEnabled="True"
                   IsTabStop="False" ScrollViewer.HorizontalScrollBarVisibility="Auto"
                   ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollMode="Disabled">
             <ListView.ItemsPanel>
