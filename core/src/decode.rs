@@ -200,6 +200,41 @@ fn cmyk_jpeg(data: &[u8]) -> Option<Image> {
     Some(upright(rgba, orientation))
 }
 
+/// A JPEG decoded at a half, quarter or eighth of its size, the smallest that
+/// still has `max` pixels on its long side: much quicker for thumbnails.
+/// `None` leaves unusual files to the full decoder.
+pub(crate) fn jpeg_reduced(data: &[u8], max: u32) -> Option<Image> {
+    use jpeg_decoder::PixelFormat;
+
+    let mut decoder = jpeg_decoder::Decoder::new(data);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let long = u32::from(info.width.max(info.height));
+    if long < max.saturating_mul(2) {
+        return None;
+    }
+    let target = |side: u16| (u32::from(side) * max).div_ceil(long) as u16;
+    let (width, height) = decoder
+        .scale(target(info.width), target(info.height))
+        .ok()?;
+    let decoded = decoder.decode().ok()?;
+    let (width, height) = (u32::from(width), u32::from(height));
+    let pixels = match info.pixel_format {
+        PixelFormat::RGB24 => rgb_to_rgba(&decoded, width),
+        PixelFormat::L8 => decoded.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+        _ => return None,
+    };
+    let mut rgba = image::RgbaImage::from_raw(width, height, pixels)?;
+    if let Some(icc) = decoder.icc_profile() {
+        convert_to_srgb(&mut rgba, &icc);
+    }
+    let orientation = decoder
+        .exif_data()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
+    Some(upright(rgba, orientation))
+}
+
 pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     mut reader: ImageReader<R>,
     fallback_orientation: Option<Orientation>,

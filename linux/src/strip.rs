@@ -32,7 +32,7 @@ impl Strip {
     /// `chosen` is called with the position the user clicks.
     pub fn new(loader: Arc<Loader>, chosen: impl Fn(usize) + 'static) -> Strip {
         let queue = Arc::new(Queue::default());
-        for _ in 0..2 {
+        for _ in 0..Loader::thumbnail_threads() {
             let (queue, loader) = (queue.clone(), loader.clone());
             std::thread::spawn(move || worker(&queue, &loader));
         }

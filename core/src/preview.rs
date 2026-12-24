@@ -7,7 +7,9 @@ use std::path::Path;
 use image::metadata::Orientation;
 use image::{ImageFormat, ImageReader};
 
-use crate::decode::{decode, failed, finish, read_capped, still, Error, Frame, Image};
+use crate::decode::{
+    decode, failed, finish, jpeg_reduced, read_capped, still, Error, Frame, Image,
+};
 use crate::develop::develop;
 use crate::folder::{extension, kind_of, MediaKind};
 use crate::pixels;
@@ -65,6 +67,10 @@ impl Container {
                 }
             }
         }
+        Ok(Container::parse(data))
+    }
+
+    fn parse(data: Vec<u8>) -> Container {
         let jpegs = jpeg_starts(&data)
             .filter_map(|start| {
                 let (width, height) = jpeg_size(&data[start..])?;
@@ -75,7 +81,44 @@ impl Container {
                 })
             })
             .collect();
-        Ok(Container { data, jpegs })
+        Container { data, jpegs }
+    }
+
+    /// A ready-made picture smaller than `main` that will do for a thumbnail of
+    /// size `max`. Falling a quarter short is not visible in a strip.
+    fn small(&self, main: Jpeg, max: u32) -> Option<Image> {
+        let usable = |j: &&Jpeg| j.start != main.start && j.long() * 4 >= max * 3;
+        let same_shape = self
+            .jpegs
+            .iter()
+            .filter(usable)
+            .filter(|j| j.shaped_like(main))
+            .min_by_key(|j| j.area());
+        // Cameras pad their 4:3 thumbnail with black bars to fit other shapes.
+        let padded = || {
+            self.jpegs
+                .iter()
+                .filter(usable)
+                .find(|j| j.width * 3 == j.height * 4 && j.area() * 4 < main.area())
+        };
+        let (chosen, bars) = match same_shape {
+            Some(&j) => (j, false),
+            None => (*padded()?, true),
+        };
+        let mut picture = self.open(chosen, None).ok()?;
+        if bars {
+            trim_bars(&mut picture, main);
+        }
+        let orientation = container_orientation(&self.data).unwrap_or(Orientation::NoTransforms);
+        let frame = picture.frames.first_mut()?;
+        let (pixels, width, height) = pixels::orient(
+            std::mem::take(&mut frame.pixels),
+            picture.width,
+            picture.height,
+            orientation,
+        );
+        (frame.pixels, picture.width, picture.height) = (pixels, width, height);
+        Some(picture)
     }
 
     fn open(&self, jpeg: Jpeg, orientation: Option<Orientation>) -> Result<Image, Error> {
@@ -83,6 +126,28 @@ impl Container {
             ImageReader::with_format(Cursor::new(&self.data[jpeg.start..]), ImageFormat::Jpeg);
         still(reader, orientation, None)
     }
+}
+
+/// Cuts a padded thumbnail back to the shape of the picture it stands for.
+fn trim_bars(picture: &mut Image, shape: Jpeg) {
+    let (w, h) = (picture.width, picture.height);
+    let fit = |side: u32, num: u32, den: u32| (side as u64 * num as u64 / den.max(1) as u64) as u32;
+    let width = fit(h, shape.width, shape.height).clamp(1, w);
+    let height = fit(w, shape.height, shape.width).clamp(1, h);
+    let (left, top) = ((w - width) / 2, (h - height) / 2);
+    let Some(frame) = picture.frames.first_mut() else {
+        return;
+    };
+    let row = w as usize * 4;
+    frame.pixels = frame
+        .pixels
+        .chunks_exact(row)
+        .skip(top as usize)
+        .take(height as usize)
+        .flat_map(|line| &line[left as usize * 4..(left + width) as usize * 4])
+        .copied()
+        .collect();
+    (picture.width, picture.height) = (width, height);
 }
 
 /// Offsets that look like the start of a JPEG.
@@ -185,36 +250,40 @@ pub fn embedded_preview(path: &Path) -> Option<Image> {
     file.open(preview, orientation).ok()
 }
 
+/// How much of a JPEG file holds its header and camera thumbnail.
+const HEAD_BYTES: u64 = 256 * 1024;
+
 /// A picture no larger than `max` on its long side.
 pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
     if kind_of(path) == Some(MediaKind::Video) {
         return Err(Error::Unsupported);
     }
     let max = max.clamp(16, 2048);
-    let raw = is_raw(path);
-    let jpeg_name = matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif");
-    if raw || jpeg_name {
+    if is_raw(path) {
         let file = Container::read(path)?;
         let largest = file.jpegs.iter().copied().max_by_key(|j| j.area());
-        let main = if raw {
-            largest
-        } else {
-            file.jpegs.first().copied().filter(|j| j.start == 0)
-        };
-        if let Some(main) = main {
-            let small = file
-                .jpegs
-                .iter()
-                .copied()
-                .filter(|j| j.start != main.start && j.long() >= max && j.shaped_like(main))
-                .min_by_key(|j| j.area())
-                // A RAW file has no other picture to fall back on.
-                .or_else(|| largest.filter(|j| raw && j.long() >= 160));
-            if let Some(small) = small {
-                if let Ok(picture) = file.open(small, container_orientation(&file.data)) {
+        if let Some(main) = largest {
+            if let Some(picture) = file.small(main, max) {
+                return shrink(picture, max);
+            }
+            // A RAW file has no other picture to fall back on.
+            if main.long() >= 160 {
+                if let Ok(picture) = file.open(main, container_orientation(&file.data)) {
                     return shrink(picture, max);
                 }
             }
+        }
+    } else if matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
+        // The camera's own thumbnail is near the start: try without reading on.
+        let head = Container::parse(read_capped(path, HEAD_BYTES)?);
+        if let Some(&main) = head.jpegs.first().filter(|j| j.start == 0) {
+            if let Some(picture) = head.small(main, max) {
+                return shrink(picture, max);
+            }
+        }
+        let data = read_capped(path, MAX_SCAN_BYTES)?;
+        if let Some(picture) = jpeg_reduced(&data, max) {
+            return shrink(picture, max);
         }
     }
     // Decoder bugs must show as a broken thumbnail, not take the app down.

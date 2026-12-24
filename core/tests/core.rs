@@ -314,3 +314,48 @@ fn a_tiff_colour_profile_stored_as_undefined_bytes_is_applied() {
     let pixel = decode(&path).unwrap().frames.remove(0).pixels;
     assert_ne!(pixel[..3], [159, 63, 207], "the profile was ignored");
 }
+
+#[test]
+fn a_padded_camera_thumbnail_is_used_without_its_bars() {
+    use image::{ImageEncoder, Rgb, RgbImage};
+    let jpeg = |picture: &RgbImage| {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)
+            .write_image(
+                picture,
+                picture.width(),
+                picture.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        out
+    };
+    // A red 3:2 picture whose 4:3 thumbnail is blue with black bars.
+    let main = jpeg(&RgbImage::from_pixel(900, 600, Rgb([220, 0, 0])));
+    let mut padded = RgbImage::from_pixel(160, 120, Rgb([0, 0, 220]));
+    for (_, y, pixel) in padded.enumerate_pixels_mut() {
+        if !(7..113).contains(&y) {
+            *pixel = Rgb([0, 0, 0]);
+        }
+    }
+    let small = jpeg(&padded);
+    // Carry the thumbnail in an application segment, as cameras do.
+    let mut file = main[..2].to_vec();
+    file.extend([0xff, 0xe2]);
+    file.extend((small.len() as u16 + 2).to_be_bytes());
+    file.extend(&small);
+    file.extend(&main[2..]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.jpg");
+    std::fs::write(&path, file).unwrap();
+
+    let got = thumbnail(&path, 160).unwrap();
+    assert_eq!((got.width, got.height), (160, 106));
+    let pixels = &got.frames[0].pixels;
+    for at in [0, pixels.len() - 4] {
+        assert!(
+            pixels[at + 2] > 150 && pixels[at] < 60,
+            "bars or the big picture"
+        );
+    }
+}

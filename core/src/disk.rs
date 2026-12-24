@@ -14,7 +14,7 @@ use image::{ImageFormat, RgbaImage};
 use crate::decode::{Frame, Image};
 
 /// Making a thumbnail has to take this long to be worth a file.
-pub(crate) const WORTH_KEEPING: Duration = Duration::from_millis(100);
+pub(crate) const WORTH_KEEPING: Duration = Duration::from_millis(40);
 /// The oldest thumbnails are removed once the folder grows past this.
 const LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 

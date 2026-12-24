@@ -9,6 +9,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
 image = "0.25.10"
+jpeg-decoder = "0.3"
 jxl-oxide = { version = "0.12.6", features = ["image"] }
 kamadak-exif = "0.6.2"
 memchr = "2.8.4"

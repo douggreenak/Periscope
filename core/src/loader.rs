@@ -80,6 +80,12 @@ impl Loader {
         self.shared.load(path)
     }
 
+    /// How many threads are worth making thumbnails on.
+    pub fn thumbnail_threads() -> usize {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        (cores / 2).clamp(2, 6)
+    }
+
     /// A small picture for a strip or grid, cached. Blocks.
     pub fn thumbnail(&self, path: &Path, max: u32) -> Result<Arc<Image>, Error> {
         let key = (Key::new(path), max);
@@ -160,7 +166,9 @@ impl Shared {
             return Ok(kept);
         }
         let start = Instant::now();
-        let image = crate::preview::thumbnail(path, max)?;
+        // A decoder bug must not take the app down from a background thread.
+        let image = std::panic::catch_unwind(|| crate::preview::thumbnail(path, max))
+            .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())))?;
         if let Some(store) = store.filter(|_| start.elapsed() >= WORTH_KEEPING) {
             store.write(path, *modified, *length, max, &image);
         }

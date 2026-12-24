@@ -37,7 +37,7 @@ the development machine) and plainer than the camera's own rendering.
 
 ## Thumbnail cache
 
-Thumbnails that take over 0.1 s to make are kept, up to 256 MB, in `~/.cache/periscope`
+Thumbnails that take over 0.04 s to make are kept, up to 256 MB, in `~/.cache/periscope`
 (Linux), `~/Library/Caches/Periscope` (macOS) or `%LOCALAPPDATA%\Periscope\thumbnails`
 (Windows). Deleting a photo does not remove its thumbnail at once. Set `PERISCOPE_CACHE` to
 use another folder, or set it empty to keep nothing.
