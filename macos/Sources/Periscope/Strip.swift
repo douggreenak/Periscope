@@ -10,7 +10,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     private let isGrid: Bool
     private let loader: Loader
     private var files: [URL] = []
-    private let cache = NSCache<NSURL, NSImage>()
+    private let cache = NSCache<NSURL, Thumbnail>()
     private let queue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
@@ -54,6 +54,17 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         grid.reloadData()
     }
 
+    /// Draws again any thumbnail in view whose file has been written to.
+    func revalidate() {
+        let stale = grid.indexPathsForVisibleItems().filter {
+            guard files.indices.contains($0.item) else { return false }
+            let url = files[$0.item]
+            guard let known = cache.object(forKey: url as NSURL) else { return false }
+            return known.stamp != fileStamp(url)
+        }
+        if !stale.isEmpty { grid.reloadItems(at: stale) }
+    }
+
     var selected: Int? { grid.selectionIndexPaths.first?.item }
 
     func select(_ index: Int) {
@@ -84,15 +95,18 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         cell.view.toolTip = url.lastPathComponent
         let video = Kind.of(url) == .video
         let symbol = video ? "play.rectangle" : "photo"
+        let stamp = fileStamp(url)
+        let known = cache.object(forKey: url as NSURL)
         cell.picture.image =
-            cache.object(forKey: url as NSURL)
+            known?.image
             ?? NSImage(systemSymbolName: symbol, accessibilityDescription: url.lastPathComponent)
-        if !video && cache.object(forKey: url as NSURL) == nil {
+        if !video && known?.stamp != stamp {
             queue.addOperation { [loader, weak self, weak cell] in
                 guard let image = loader.thumbnail(url, size: 192) else { return }
                 let thumbnail = NSImage(cgImage: image, size: .zero)
                 DispatchQueue.main.async {
-                    self?.cache.setObject(thumbnail, forKey: url as NSURL)
+                    self?.cache.setObject(
+                        Thumbnail(thumbnail, stamp: stamp), forKey: url as NSURL)
                     // The cell may have been reused for another file meanwhile.
                     if cell?.url == url { cell?.picture.image = thumbnail }
                 }
@@ -104,6 +118,16 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
         // In the grid a click only highlights; opening takes a second one.
         if !isGrid, let first = paths.first { onChoose?(first.item) }
+    }
+}
+
+private final class Thumbnail {
+    let image: NSImage
+    let stamp: String
+
+    init(_ image: NSImage, stamp: String) {
+        self.image = image
+        self.stamp = stamp
     }
 }
 

@@ -14,6 +14,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private var directory: URL?
     private var watch: DispatchSourceFileSystemObject?
     private var rescan: DispatchWorkItem?
+    /// The watch on the file on screen, and its state when it was read.
+    private var fileWatch: DispatchSourceFileSystemObject?
+    private var shownStamp = ""
     private var slideshow: Timer?
     private var muted = false
     private var repeats = false
@@ -115,11 +118,17 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private func follow(_ folder: URL) {
         directory = folder
         watch?.cancel()
-        watch = nil
-        let descriptor = Darwin.open(folder.path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
+        watch = watcher(folder)
+    }
+
+    /// Calls for a new listing when `url` changes: a folder's entries, or a
+    /// file's contents when it is overwritten in place.
+    private func watcher(_ url: URL) -> DispatchSourceFileSystemObject? {
+        let descriptor = Darwin.open(url.path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
         let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor, eventMask: [.write, .rename, .delete], queue: .main)
+            fileDescriptor: descriptor, eventMask: [.write, .extend, .rename, .delete],
+            queue: .main)
         source.setEventHandler { [weak self] in
             // Changes often come in bursts; wait for them to settle.
             self?.rescan?.cancel()
@@ -129,7 +138,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
         source.setCancelHandler { Darwin.close(descriptor) }
         source.resume()
-        watch = source
+        return source
     }
 
     /// Lists the folder again, staying on `keep` or else the current file.
@@ -146,7 +155,10 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         index = found ?? min(index, max(files.count - 1, 0))
         if changed { setFiles() }
         let inGrid = !grid.isHidden
-        if current != before {
+        strip.revalidate()
+        grid.revalidate()
+        let rewritten = current.map { fileStamp($0) != shownStamp } ?? false
+        if current != before || (rewritten && !inGrid) {
             show()
             if inGrid { enterGrid() }
         } else {
@@ -218,6 +230,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         let generation = generation
         stopVideo()
         if !grid.isHidden { showOnly(pictureView) }
+        fileWatch?.cancel()
+        fileWatch = current.flatMap { watcher($0) }
+        shownStamp = current.map(fileStamp) ?? ""
 
         guard let url = current else {
             details.show([])

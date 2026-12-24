@@ -86,6 +86,15 @@ impl Browser {
         self.names.splice(0, self.names.n_items(), &uris);
     }
 
+    /// Draws one thumbnail again, for a file whose contents changed.
+    pub fn reload(&self, index: usize) {
+        if let Some(name) = self.names.string(index as u32) {
+            let selected = self.selection.selected();
+            self.names.splice(index as u32, 1, &[&name]);
+            self.selection.set_selected(selected);
+        }
+    }
+
     /// The position highlighted now, which in the grid moves with the arrows.
     pub fn selected(&self) -> usize {
         self.selection.selected() as usize

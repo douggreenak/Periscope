@@ -11,6 +11,13 @@ enum Kind: Int32 {
     }
 }
 
+/// Changes when a file is written to, so copies of its contents go stale.
+func fileStamp(_ url: URL) -> String {
+    var info = stat()
+    guard stat(url.path, &info) == 0 else { return "" }
+    return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec) \(info.st_size)"
+}
+
 /// What a folder's files are ordered by; the values match the core's.
 enum SortOrder: Int {
     case name = 0, date = 1, size = 2

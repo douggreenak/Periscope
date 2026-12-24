@@ -33,6 +33,8 @@ pub struct Viewer {
     /// The folder being shown, and the watch on it.
     folder: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
     rescan: RefCell<Option<glib::SourceId>>,
+    /// Files written to since the last listing.
+    written: RefCell<Vec<PathBuf>>,
     slideshow: RefCell<Option<glib::SourceId>>,
     zoom: Cell<Option<u32>>,
     video_muted: Cell<bool>,
@@ -206,6 +208,7 @@ impl Viewer {
             settings: RefCell::new(settings),
             folder: RefCell::default(),
             rescan: RefCell::default(),
+            written: RefCell::default(),
             slideshow: RefCell::default(),
             zoom: Cell::new(None),
             video_muted: Cell::new(false),
@@ -283,7 +286,7 @@ impl Viewer {
                 .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
                 .ok()?;
             let viewer = Rc::downgrade(self);
-            monitor.connect_changed(move |_, _, _, event| {
+            monitor.connect_changed(move |_, file, other, event| {
                 use gio::FileMonitorEvent as Event;
                 if matches!(
                     event,
@@ -294,6 +297,15 @@ impl Viewer {
                         | Event::Renamed
                 ) {
                     if let Some(v) = viewer.upgrade() {
+                        // A rename onto a file arrives with the new name second.
+                        let written = match event {
+                            Event::ChangesDoneHint | Event::MovedIn => Some(file),
+                            Event::Renamed => other,
+                            _ => None,
+                        };
+                        v.written
+                            .borrow_mut()
+                            .extend(written.and_then(|f| f.path()));
                         v.rescan_soon();
                     }
                 }
@@ -334,11 +346,19 @@ impl Viewer {
         let same_list = *self.files.borrow() == folder.files;
         self.index.set(index);
         self.files.replace(folder.files);
+        let written = self.written.take();
         if !same_list {
             self.browser.set_files(&self.files.borrow());
+        } else {
+            for (at, file) in self.files.borrow().iter().enumerate() {
+                if written.contains(file) {
+                    self.browser.reload(at);
+                }
+            }
         }
         let in_grid = self.in_grid();
-        if self.current() != before {
+        let rewritten = before.as_ref().is_some_and(|b| written.contains(b));
+        if self.current() != before || rewritten {
             self.show();
             if in_grid {
                 self.enter_grid();
