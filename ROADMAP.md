@@ -2,9 +2,36 @@
 
 ## Scope
 
-Version 1.0 is a **viewer**: open a file, move through its folder, zoom, play video, and do
-light file actions (rotate, delete to trash, copy, show in folder). Library management,
-cloud sync and photo editing are out of scope for 1.0.
+Periscope opens **any file** and shows the best view of it: pictures and video first,
+then 3D models, documents, text, archives and, failing all else, the bytes. It moves
+between folders and does light file actions (rename, trash, copy, open with). Editing,
+cloud sync and library management stay out of scope.
+
+## The file handler (0.4)
+
+The core turns every file into one of three things, so each app needs little of its own:
+
+| Shown as | Files | How |
+|---|---|---|
+| Picture | photos, STL/OBJ/3MF, PDF, fonts, F3D | Rendered by the core; flipping, caching and thumbnails come free |
+| Media | video, audio | The system's player |
+| Text | text and code, archives, office documents, folders, anything else | Text from the core: contents, a listing, or a hex dump |
+
+Steps, in order. Each is a GitHub issue in the "0.4: file handler" milestone:
+
+1. Full screen button, with a thumbnail row that hides until the pointer nears the bottom
+2. List every file, with a "Photos and videos only" switch
+3. Text, code and a hex view for unknown files
+4. 3D models: STL, OBJ and 3MF, turned and zoomed with the mouse
+5. F3D: the preview stored in the file (the geometry is in Autodesk's closed format)
+6. PDF pages
+7. Archives, office documents and fonts
+8. Audio
+9. Folders: open them, and go back up
+10. File associations, documentation and the 0.4.0 release
+
+Not in 0.4: copy, move and new folder; STEP and IGES geometry; colours and textures on
+models; listing inside 7z and RAR.
 
 ## Architecture
 
