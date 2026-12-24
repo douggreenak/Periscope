@@ -280,3 +280,37 @@ fn a_raw_file_claiming_an_impossible_size_is_not_developed() {
     std::fs::write(&path, tiff).unwrap();
     assert!(matches!(decode(&path), Err(Error::Unsupported)));
 }
+
+#[test]
+fn a_tiff_colour_profile_stored_as_undefined_bytes_is_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = moxcms::ColorProfile::new_pro_photo_rgb().encode().unwrap();
+    // One RGB pixel, with the profile typed as Lightroom types it.
+    let entries: [(u16, u16, u32, u32); 9] = [
+        (256, 3, 1, 1),
+        (257, 3, 1, 1),
+        (258, 3, 1, 8),
+        (262, 3, 1, 2),
+        (273, 4, 1, 122),
+        (277, 3, 1, 3),
+        (278, 3, 1, 1),
+        (279, 4, 1, 3),
+        (34675, 7, profile.len() as u32, 126),
+    ];
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend((entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(count.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend([0; 4]);
+    assert_eq!(tiff.len(), 122);
+    tiff.extend([159, 63, 207, 0]);
+    tiff.extend(&profile);
+    let path = dir.path().join("a.tif");
+    std::fs::write(&path, tiff).unwrap();
+    let pixel = decode(&path).unwrap().frames.remove(0).pixels;
+    assert_ne!(pixel[..3], [159, 63, 207], "the profile was ignored");
+}

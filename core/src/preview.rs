@@ -80,7 +80,7 @@ impl Container {
     fn open(&self, jpeg: Jpeg, orientation: Option<Orientation>) -> Result<Image, Error> {
         let reader =
             ImageReader::with_format(Cursor::new(&self.data[jpeg.start..]), ImageFormat::Jpeg);
-        still(reader, orientation)
+        still(reader, orientation, None)
     }
 }
 

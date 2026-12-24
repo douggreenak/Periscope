@@ -66,7 +66,7 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
     }
     match ext.as_str() {
         "jxl" => return jxl(path),
-        "psd" => return psd(path),
+        "psd" | "psb" => return psd(path),
         _ => {}
     }
 
@@ -89,7 +89,24 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
         return Ok(animation);
     }
 
-    still(reader, None)
+    let icc = if format == ImageFormat::Tiff {
+        tiff_profile(path)
+    } else {
+        None
+    };
+    still(reader, None, icc)
+}
+
+/// The TIFF decoder misses profiles stored as "undefined" bytes, which is how
+/// Lightroom, Photoshop and most others store them.
+fn tiff_profile(path: &Path) -> Option<Vec<u8>> {
+    const ICC_PROFILE: exif::Tag = exif::Tag(exif::Context::Tiff, 34675);
+    let mut file = BufReader::new(File::open(path).ok()?);
+    let tags = exif::Reader::new().read_from_container(&mut file).ok()?;
+    match &tags.get_field(ICC_PROFILE, exif::In::PRIMARY)?.value {
+        exif::Value::Undefined(data, _) => Some(data.clone()),
+        _ => None,
+    }
 }
 
 fn unsupported_or_failed(e: image::ImageError) -> Error {
@@ -109,6 +126,9 @@ fn jpeg(path: &Path) -> Option<Image> {
         .set_max_width(65_535)
         .set_max_height(65_535)
         .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    if let Some(picture) = cmyk_jpeg(&data) {
+        return Some(picture);
+    }
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&data), options);
     decoder.decode_headers().ok()?;
     let (width, height) = decoder.dimensions()?;
@@ -142,9 +162,47 @@ fn jpeg(path: &Path) -> Option<Image> {
     })
 }
 
+/// Print-ready JPEGs hold inks plus a profile saying what those inks look like.
+/// `None` for any other JPEG.
+fn cmyk_jpeg(data: &[u8]) -> Option<Image> {
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+
+    let options = DecoderOptions::default()
+        .set_max_width(65_535)
+        .set_max_height(65_535)
+        .jpeg_set_out_colorspace(ColorSpace::CMYK);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options);
+    decoder.decode_headers().ok()?;
+    if decoder.input_colorspace()? != ColorSpace::CMYK {
+        return None;
+    }
+    let (width, height) = decoder.dimensions()?;
+    if width as u64 * height as u64 * 4 > MAX_BYTES {
+        return None;
+    }
+    let icc = decoder.icc_profile()?;
+    let mut ink = decoder.decode().ok()?;
+    // Adobe, which writes nearly all of these, stores them inverted.
+    if memchr::memmem::find(&data[..data.len().min(1 << 16)], b"Adobe").is_some() {
+        ink.iter_mut().for_each(|v| *v = 255 - *v);
+    }
+    let mut rgba = image::RgbaImage::new(width as u32, height as u32);
+    if !cmyk_to_srgb(&ink, &mut rgba, &icc) {
+        return None;
+    }
+    let orientation = decoder
+        .exif()
+        .and_then(|e| Orientation::from_exif_chunk(e))
+        .unwrap_or(Orientation::NoTransforms);
+    let mut picture = DynamicImage::ImageRgba8(rgba);
+    picture.apply_orientation(orientation);
+    Some(finish(picture, None))
+}
+
 pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     mut reader: ImageReader<R>,
     fallback_orientation: Option<Orientation>,
+    fallback_icc: Option<Vec<u8>>,
 ) -> Result<Image, Error> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_BYTES);
@@ -155,7 +213,7 @@ pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     if orientation == Orientation::NoTransforms {
         orientation = fallback_orientation.unwrap_or(orientation);
     }
-    let icc = decoder.icc_profile().ok().flatten();
+    let icc = decoder.icc_profile().ok().flatten().or(fallback_icc);
 
     let mut picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
     picture.apply_orientation(orientation);
@@ -215,8 +273,45 @@ fn convert_to_srgb(rgba: &mut image::RgbaImage, icc: &[u8]) {
     let Ok(source) = ColorProfile::new_from_slice(icc) else {
         return;
     };
-    if source.color_space != DataColorSpace::Rgb {
+    // Grey pictures arrive as three equal channels; the profile wants one.
+    let layout = match source.color_space {
+        DataColorSpace::Rgb => Layout::Rgba,
+        DataColorSpace::Gray => Layout::GrayAlpha,
+        _ => return,
+    };
+    let Ok(transform) = source.create_transform_8bit(
+        layout,
+        &ColorProfile::new_srgb(),
+        Layout::Rgba,
+        TransformOptions::default(),
+    ) else {
         return;
+    };
+    let row = (rgba.width() as usize * 4).max(1);
+    let mut input = Vec::new();
+    for line in rgba.chunks_exact_mut(row) {
+        input.clear();
+        if layout == Layout::Rgba {
+            input.extend_from_slice(line);
+        } else {
+            input.extend(line.chunks_exact(4).flat_map(|p| [p[0], p[3]]));
+        }
+        if transform.transform(&input, line).is_err() {
+            return;
+        }
+    }
+}
+
+/// Converts four-channel ink values (0 is no ink) to sRGB through the file's
+/// own profile. `false` if the profile is not a usable CMYK one.
+fn cmyk_to_srgb(ink: &[u8], rgba: &mut [u8], icc: &[u8]) -> bool {
+    use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+
+    let Ok(source) = ColorProfile::new_from_slice(icc) else {
+        return false;
+    };
+    if source.color_space != DataColorSpace::Cmyk {
+        return false;
     }
     let Ok(transform) = source.create_transform_8bit(
         Layout::Rgba,
@@ -224,16 +319,13 @@ fn convert_to_srgb(rgba: &mut image::RgbaImage, icc: &[u8]) {
         Layout::Rgba,
         TransformOptions::default(),
     ) else {
-        return;
+        return false;
     };
-    let row = rgba.width() as usize * 4;
-    let mut out = vec![0u8; row];
-    for line in rgba.chunks_exact_mut(row.max(1)) {
-        if transform.transform(line, &mut out).is_err() {
-            return;
-        }
-        line.copy_from_slice(&out);
+    if transform.transform(ink, rgba).is_err() {
+        return false;
     }
+    rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    true
 }
 
 fn premultiply(pixels: &mut [u8]) {

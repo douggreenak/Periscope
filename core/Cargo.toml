@@ -21,4 +21,5 @@ zune-core = "0.5"
 zune-jpeg = "0.5"
 
 [dev-dependencies]
+moxcms = "0.9"
 tempfile = "3.27.0"
