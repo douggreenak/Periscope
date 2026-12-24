@@ -82,6 +82,16 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// What a folder's files are ordered by.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Name,
+    /// Last changed, which for camera files is when they were taken.
+    Date,
+    Size,
+}
+
 /// The media files of one folder, and the one to show first.
 #[derive(Debug, Default)]
 pub struct Folder {
@@ -93,6 +103,11 @@ impl Folder {
     /// `path` may be a folder or a file inside one. A file that is named
     /// directly is always listed, even if its extension is unknown.
     pub fn open(path: &Path) -> io::Result<Folder> {
+        Folder::open_sorted(path, Sort::Name, false)
+    }
+
+    /// As `open`, in the chosen order. Files that tie are ordered by name.
+    pub fn open_sorted(path: &Path, sort: Sort, descending: bool) -> io::Result<Folder> {
         let path = std::path::absolute(path)?;
         let is_dir = std::fs::metadata(&path)?.is_dir();
         let dir = if is_dir {
@@ -128,8 +143,22 @@ impl Folder {
             files.push(path.clone());
         }
         files.sort_by_cached_key(|p| {
-            SortKey(p.file_name().unwrap_or_default().to_string_lossy().into())
+            let name = SortKey(p.file_name().unwrap_or_default().to_string_lossy().into());
+            // Only the other orders need to ask about each file.
+            let rank = match sort {
+                Sort::Name => 0,
+                Sort::Date => std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos()),
+                Sort::Size => std::fs::metadata(p).map_or(0, |m| m.len() as u128),
+            };
+            (rank, name)
         });
+        if descending {
+            files.reverse();
+        }
         let index = files.iter().position(|p| *p == path).unwrap_or(0);
         Ok(Folder { files, index })
     }

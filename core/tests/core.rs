@@ -2,7 +2,7 @@ use std::path::Path;
 
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
 use periscope_core::{
-    decode, embedded_preview, info, natural_cmp, thumbnail, Error, Folder, Loader, PixelOrder,
+    decode, embedded_preview, info, natural_cmp, thumbnail, Error, Folder, Loader, PixelOrder, Sort,
 };
 
 fn solid(w: u32, h: u32, colour: [u8; 4]) -> RgbaImage {
@@ -394,4 +394,27 @@ fn numbers_in_names_compare_by_value() {
             "x00a",
         ]
     );
+}
+
+#[test]
+fn folders_sort_by_date_and_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    // Name, length, seconds after the start.
+    for (name, length, age) in [("a.jpg", 30, 2), ("b.jpg", 10, 3), ("c.jpg", 20, 1)] {
+        let file = std::fs::File::create(dir.path().join(name)).unwrap();
+        file.set_len(length).unwrap();
+        file.set_modified(start + std::time::Duration::from_secs(age))
+            .unwrap();
+    }
+    let names = |sort, descending| -> String {
+        let folder = Folder::open_sorted(dir.path(), sort, descending).unwrap();
+        let first =
+            |p: &std::path::PathBuf| p.file_name().unwrap().to_str().unwrap()[..1].to_string();
+        folder.files.iter().map(first).collect()
+    };
+    assert_eq!(names(Sort::Name, false), "abc");
+    assert_eq!(names(Sort::Date, false), "cab");
+    assert_eq!(names(Sort::Size, false), "bca");
+    assert_eq!(names(Sort::Size, true), "acb");
 }

@@ -11,6 +11,8 @@ typedef struct PsImage PsImage;
 
 /* Lists the media next to `path` (a file or folder). NULL if it cannot be read. */
 PsFolder *ps_folder_open(const char *path);
+/* sort: 0 = name, 1 = date changed, 2 = size. */
+PsFolder *ps_folder_open_sorted(const char *path, int32_t sort, int32_t descending);
 size_t ps_folder_count(const PsFolder *folder);
 size_t ps_folder_index(const PsFolder *folder);
 /* Valid until the folder is freed. */

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
-use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, PixelOrder};
+use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, PixelOrder, Sort};
 
 pub struct PsFolder {
     paths: Vec<CString>,
@@ -26,7 +26,23 @@ unsafe fn to_path<'a>(path: *const c_char) -> Option<&'a Path> {
 
 #[no_mangle]
 pub unsafe extern "C" fn ps_folder_open(path: *const c_char) -> *mut PsFolder {
-    let Some(folder) = to_path(path).and_then(|p| Folder::open(p).ok()) else {
+    ps_folder_open_sorted(path, 0, 0)
+}
+
+/// `sort`: 0 = name, 1 = date changed, 2 = size.
+#[no_mangle]
+pub unsafe extern "C" fn ps_folder_open_sorted(
+    path: *const c_char,
+    sort: i32,
+    descending: i32,
+) -> *mut PsFolder {
+    let sort = match sort {
+        1 => Sort::Date,
+        2 => Sort::Size,
+        _ => Sort::Name,
+    };
+    let open = |p| Folder::open_sorted(p, sort, descending != 0).ok();
+    let Some(folder) = to_path(path).and_then(open) else {
         return ptr::null_mut();
     };
     let mut paths = Vec::with_capacity(folder.files.len());

@@ -12,7 +12,7 @@ mod preview;
 mod psd;
 
 pub use decode::{decode, Error, Frame, Image};
-pub use folder::{kind_of, natural_cmp, Folder, MediaKind};
+pub use folder::{kind_of, natural_cmp, Folder, MediaKind, Sort};
 pub use info::info;
 pub use loader::{Loader, PixelOrder};
 pub use preview::{embedded_preview, thumbnail};
