@@ -419,6 +419,8 @@ impl Viewer {
         self.browser.strip.set_visible(false);
         self.stack.set_visible_child_name("grid");
         self.browser.enter_grid();
+        // The zoom in the title belonged to the picture just left.
+        self.update_title();
     }
 
     /// Returns from the grid to the file at `index`.

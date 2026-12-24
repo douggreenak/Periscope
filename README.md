@@ -16,6 +16,15 @@ app with *Open With*.
 - Sorts by name, date changed or size; renames without touching the extension; moves to trash.
 - Slideshow, full screen, details from EXIF, and colour profiles converted to sRGB.
 
+![Periscope on Linux showing a photo with its details](docs/screenshots/linux-view.jpg)
+
+| Linux | macOS | Windows |
+|---|---|---|
+| ![Grid on Linux](docs/screenshots/linux-grid.jpg) | ![Grid on macOS](docs/screenshots/macos-grid.jpg) | ![Grid on Windows](docs/screenshots/windows-grid.jpg) |
+| ![Photo on Linux](docs/screenshots/linux-view.jpg) | ![Photo on macOS](docs/screenshots/macos-view.jpg) | ![Photo on Windows](docs/screenshots/windows-view.jpg) |
+
+<sub>Sample photos are public-domain RAW files from [raw.pixls.us](https://raw.pixls.us).</sub>
+
 | | Interface | Video |
 |---|---|---|
 | Linux | GTK4 and libadwaita | GStreamer |
