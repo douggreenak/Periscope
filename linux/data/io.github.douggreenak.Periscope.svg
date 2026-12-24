@@ -1,6 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="#1c4966"/>
-  <path d="M44 108V50a18 18 0 0 1 18-18h24v34H78v42z" fill="#f2c14e"/>
-  <circle cx="86" cy="49" r="23" fill="#e8f4fa" stroke="#f2c14e" stroke-width="8"/>
-  <circle cx="86" cy="49" r="10" fill="#2a86b5"/>
+  <defs><linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fd6f5"/><stop offset="1" stop-color="#1b6fa0"/></linearGradient></defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#e9edf0"/>
+  <circle cx="64" cy="64" r="48" fill="#22282e"/>
+  <circle cx="64" cy="64" r="40" fill="#3a444d"/>
+  <circle cx="64" cy="64" r="33" fill="url(#glass)"/>
+  <clipPath id="c"><circle cx="64" cy="64" r="33"/></clipPath>
+  <path clip-path="url(#c)" d="M28 72q18-10 36 0t36 0v30H28z" fill="#0d3a57" opacity="0.85"/>
+  <path d="M42 52a26 26 0 0 1 22-14" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="84" cy="80" r="4" fill="#ffffff" opacity="0.8"/>
 </svg>
