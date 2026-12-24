@@ -4,10 +4,21 @@ import Foundation
 import ImageIO
 
 enum Kind: Int32 {
-    case other = 0, image = 1, video = 2
+    case other = 0, image = 1, video = 2, audio = 3, text = 4, folder = 5
 
     static func of(_ url: URL) -> Kind {
         Kind(rawValue: ps_kind(url.path)) ?? .other
+    }
+
+    /// Stands for the file where there is no picture of it.
+    var symbol: String {
+        switch self {
+        case .image: "photo"
+        case .video: "play.rectangle"
+        case .audio: "music.note"
+        case .folder: "folder"
+        case .text, .other: "doc.text"
+        }
     }
 }
 
@@ -23,9 +34,13 @@ enum SortOrder: Int {
     case name = 0, date = 1, size = 2
 }
 
-/// The media files beside `url`, in viewing order.
-func openFolder(_ url: URL, sort: SortOrder, descending: Bool) -> (files: [URL], index: Int)? {
-    guard let folder = ps_folder_open_sorted(url.path, Int32(sort.rawValue), descending ? 1 : 0)
+/// The folders and files beside `url`, in viewing order.
+func openFolder(_ url: URL, sort: SortOrder, descending: Bool, mediaOnly: Bool)
+    -> (files: [URL], index: Int)?
+{
+    guard
+        let folder = ps_folder_open_sorted(
+            url.path, Int32(sort.rawValue), descending ? 1 : 0, mediaOnly ? 1 : 0)
     else { return nil }
     defer { ps_folder_free(folder) }
     let files = (0..<ps_folder_count(folder)).map {
@@ -112,39 +127,8 @@ final class Loader: @unchecked Sendable {
         return status == 1 ? systemLoad(url, maxSize: size)?.frames[0].image : nil
     }
 
-    /// Takes ownership of a picture from the core.
     private func picture(from image: OpaquePointer) -> Result<Picture, LoadError> {
-        // Freed once the last CGImage made from it has gone.
-        let owner = ImageOwner(image)
-        let width = Int(ps_image_width(image))
-        let height = Int(ps_image_height(image))
-        let frames = (0..<ps_image_frame_count(image)).compactMap {
-            index -> (image: CGImage, delay: TimeInterval)? in
-            let retained = Unmanaged.passRetained(owner)
-            guard
-                let provider = CGDataProvider(
-                    dataInfo: retained.toOpaque(),
-                    data: ps_image_pixels(image, index)!,
-                    size: width * height * 4,
-                    releaseData: { info, _, _ in
-                        Unmanaged<ImageOwner>.fromOpaque(info!).release()
-                    })
-            else {
-                retained.release()
-                return nil
-            }
-            guard
-                let cg = CGImage(
-                    width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                    bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-            else { return nil }
-            return (cg, TimeInterval(ps_image_delay_ms(image, index)) / 1000)
-        }
-        return frames.isEmpty
-            ? .failure(LoadError(message: "This file is too large to show."))
-            : .success(Picture(frames: frames))
+        periscopePicture(image)
     }
 
     /// ImageIO covers what the core does not: HEIC, AVIF, JPEG XL, PSD and more.
@@ -184,6 +168,47 @@ private func quickFallback(_ path: UnsafePointer<CChar>?, _ max: UInt32) -> Opaq
         return ps_image_new(
             UInt32(image.width), UInt32(image.height), pixels.assumingMemoryBound(to: UInt8.self))
     }
+}
+
+/// Takes ownership of a picture from the core.
+private func periscopePicture(_ image: OpaquePointer) -> Result<Picture, LoadError> {
+    // Freed once the last CGImage made from it has gone.
+    let owner = ImageOwner(image)
+    let width = Int(ps_image_width(image))
+    let height = Int(ps_image_height(image))
+    let frames = (0..<ps_image_frame_count(image)).compactMap {
+        index -> (image: CGImage, delay: TimeInterval)? in
+        let retained = Unmanaged.passRetained(owner)
+        guard
+            let provider = CGDataProvider(
+                dataInfo: retained.toOpaque(),
+                data: ps_image_pixels(image, index)!,
+                size: width * height * 4,
+                releaseData: { info, _, _ in
+                    Unmanaged<ImageOwner>.fromOpaque(info!).release()
+                })
+        else {
+            retained.release()
+            return nil
+        }
+        guard
+            let cg = CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        return (cg, TimeInterval(ps_image_delay_ms(image, index)) / 1000)
+    }
+    return frames.isEmpty
+        ? .failure(LoadError(message: "This file is too large to show."))
+        : .success(Picture(frames: frames))
+}
+
+/// The one picture of a drawn page or model, if it was made.
+func cgImage(_ image: OpaquePointer?) -> CGImage? {
+    guard let image, case .success(let picture) = periscopePicture(image) else { return nil }
+    return picture.frames[0].image
 }
 
 private final class ImageOwner {

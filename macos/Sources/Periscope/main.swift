@@ -140,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .separator(),
             item("Show Thumbnails", #selector(V.toggleStrip(_:))),
             item("Show Details", #selector(V.toggleDetails(_:))),
+            item("Photos and Videos Only", #selector(V.toggleMediaOnly(_:))),
             .separator(),
             item("Rotate Right", #selector(V.rotateRight(_:))),
             item("Rotate Left", #selector(V.rotateLeft(_:))),
@@ -149,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu("Go", [
             item("Previous", #selector(V.previousItem(_:))),
             item("Next", #selector(V.nextItem(_:))),
+            item("Enclosing Folder", #selector(V.goUp(_:)), "\u{F700}"),
         ])
         menu("Help", [item("Keyboard Shortcuts", #selector(V.showShortcuts(_:)))])
         return bar

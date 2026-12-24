@@ -96,14 +96,18 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         cell.job?.cancel()
         cell.job = nil
         cell.view.toolTip = url.lastPathComponent
-        let video = Kind.of(url) == .video
-        let symbol = video ? "play.rectangle" : "photo"
+        let kind = Kind.of(url)
+        let symbol = kind.symbol
+        // The row of thumbnails names only what a picture does not show.
+        cell.name.stringValue = url.lastPathComponent
+        cell.name.isHidden = !isGrid && kind == .image
         let stamp = fileStamp(url)
-        let known = cache.object(forKey: url as NSURL)
+        let known = kind == .image ? cache.object(forKey: url as NSURL) : nil
         cell.picture.image =
             known?.image
-            ?? NSImage(systemSymbolName: symbol, accessibilityDescription: url.lastPathComponent)
-        if !video && known?.stamp != stamp {
+            ?? NSImage(systemSymbolName: symbol, accessibilityDescription: url.lastPathComponent)?
+            .withSymbolConfiguration(.init(pointSize: isGrid ? 56 : 22, weight: .light))
+        if kind == .image && known?.stamp != stamp {
             let job = BlockOperation { [loader, weak self, weak cell] in
                 guard let image = loader.thumbnail(url, size: 192) else { return }
                 let thumbnail = NSImage(cgImage: image, size: .zero)
@@ -157,6 +161,7 @@ private final class ThumbnailView: NSCollectionView {
 private final class Cell: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("thumbnail")
     let picture = NSImageView()
+    let name = NSTextField(labelWithString: "")
     var url: URL?
     /// Making this cell's thumbnail.
     var job: Operation?
@@ -167,12 +172,25 @@ private final class Cell: NSCollectionViewItem {
         view.layer?.cornerRadius = 6
         picture.imageScaling = .scaleProportionallyUpOrDown
         picture.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(picture)
+        name.font = .systemFont(ofSize: 10)
+        name.alignment = .center
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A hidden name gives its room to the picture.
+        let both = NSStackView(views: [picture, name])
+        both.orientation = .vertical
+        both.spacing = 2
+        both.distribution = .fill
+        picture.setContentHuggingPriority(.defaultLow, for: .vertical)
+        both.translatesAutoresizingMaskIntoConstraints = false
+        picture.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        picture.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.addSubview(both)
         NSLayoutConstraint.activate([
-            picture.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-            picture.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            picture.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            picture.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
+            both.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            both.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            both.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            both.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
         ])
     }
 

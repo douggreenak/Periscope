@@ -5,7 +5,7 @@ using Windows.Storage;
 
 namespace Periscope;
 
-public enum Kind { Other = 0, Image = 1, Video = 2 }
+public enum Kind { Other = 0, Image = 1, Video = 2, Audio = 3, Text = 4, Folder = 5 }
 
 /// <summary>What a folder's files are ordered by; the values match the core's.</summary>
 public enum SortOrder { Name = 0, Date = 1, Size = 2 }
@@ -21,7 +21,13 @@ internal static unsafe class Native
     private const string Dll = "periscope_core";
     private const UnmanagedType Utf8 = UnmanagedType.LPUTF8Str;
 
-    [DllImport(Dll)] public static extern IntPtr ps_folder_open_sorted([MarshalAs(Utf8)] string path, int sort, int descending);
+    [DllImport(Dll)] public static extern IntPtr ps_folder_open_sorted([MarshalAs(Utf8)] string path, int sort, int descending, int mediaOnly);
+    [DllImport(Dll)] private static extern IntPtr ps_text([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern IntPtr ps_scene_open([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern void ps_scene_free(IntPtr scene);
+    [DllImport(Dll)] public static extern nuint ps_scene_pages(IntPtr scene);
+    [DllImport(Dll)] public static extern IntPtr ps_scene_page(IntPtr scene, nuint index, uint longSide, int bgra);
+    [DllImport(Dll)] public static extern IntPtr ps_scene_view(IntPtr scene, float yaw, float pitch, float zoom, uint width, uint height, int bgra);
     [DllImport(Dll)] public static extern nuint ps_folder_count(IntPtr folder);
     [DllImport(Dll)] public static extern nuint ps_folder_index(IntPtr folder);
     [DllImport(Dll)] public static extern IntPtr ps_folder_path(IntPtr folder, nuint i);
@@ -95,9 +101,12 @@ internal static unsafe class Native
 
     public static Kind KindOf(string path) => (Kind)ps_kind(path);
 
-    public static (List<string> Files, int Index)? OpenFolder(string path, SortOrder sort, bool descending)
+    /// <summary>What to show for a file with no picture and nothing to play.</summary>
+    public static string Text(string path) => Take(ps_text(path));
+
+    public static (List<string> Files, int Index)? OpenFolder(string path, SortOrder sort, bool descending, bool mediaOnly)
     {
-        var folder = ps_folder_open_sorted(path, (int)sort, descending ? 1 : 0);
+        var folder = ps_folder_open_sorted(path, (int)sort, descending ? 1 : 0, mediaOnly ? 1 : 0);
         if (folder == IntPtr.Zero) return null;
         try
         {
@@ -178,6 +187,9 @@ public sealed class Loader
         var image = Native.ps_loader_load(handle, path, out var status);
         return image == IntPtr.Zero ? (null, status) : (Take(image), 0);
     }
+
+    /// <summary>A drawn page or model, if it was made.</summary>
+    internal static Picture? TakeOrNull(IntPtr image) => image == IntPtr.Zero ? null : Take(image);
 
     /// <summary>Copies a picture out of the core and frees the core's one.</summary>
     private static Picture Take(IntPtr image)

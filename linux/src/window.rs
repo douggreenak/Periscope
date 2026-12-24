@@ -266,7 +266,10 @@ impl Viewer {
         let browser = Browser::new(
             loader.clone(),
             act(|v, index| v.go(index)),
-            act(|v, index| v.leave_grid(index)),
+            act(|v, index| {
+                v.leave_grid(index);
+                v.enter();
+            }),
         );
         stack.add_named(&browser.grid, Some("grid"));
         let settings = Settings::load();
@@ -595,10 +598,6 @@ impl Viewer {
     fn leave_grid(self: &Rc<Self>, index: usize) {
         self.index
             .set(index.min(self.files.borrow().len().saturating_sub(1)));
-        if self.current().is_some_and(|p| p.is_dir()) {
-            self.enter();
-            return;
-        }
         // The last picture viewed must not flash up while this one loads.
         self.canvas.show_picture(None);
         self.stack.set_visible_child_name("picture");

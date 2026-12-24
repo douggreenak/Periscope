@@ -13,6 +13,8 @@ public sealed class Settings
     public SortOrder Sort { get; set; }
     public bool Descending { get; set; }
     public bool AutoUpdate { get; set; } = true;
+    /// <summary>Leaves folders and other files out of the listing.</summary>
+    public bool MediaOnly { get; set; }
     /// <summary>When updates were last looked for, in seconds since 1970.</summary>
     public long UpdateChecked { get; set; }
 

@@ -40,6 +40,18 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private var settle: DispatchWorkItem?
     private let playerView = AVPlayerView()
     private let message = NSTextField(wrappingLabelWithString: "")
+    private let card = CardView()
+    private let textView = TextFileView()
+    private let pager = Pager()
+    /// Names sound files, over the player's controls.
+    private let soundName = NSTextField(labelWithString: "")
+    private var mediaOnly = UserDefaults.standard.bool(forKey: "mediaOnly")
+    /// The model or PDF on screen, and how it is being looked at.
+    private var scene: Scene?
+    private var page = 0
+    private var view = (yaw: Float(0.6), pitch: Float(0.5), zoom: Float(1))
+    private var drawing = false
+    private var redraw = false
     private var files: [URL] = []
     private var index = 0
     /// 1 after moving forwards, -1 after moving back.
@@ -69,17 +81,45 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         message.textColor = .secondaryLabelColor
         message.font = .systemFont(ofSize: 15)
         playerView.controlsStyle = .floating
-        content.fill = [pictureView, playerView, grid]
+        content.fill = [pictureView, playerView, textView, card, grid]
         content.strip = strip
         content.details = details
-        for view in [pictureView, playerView, grid, strip, details] as [NSView] {
+        for view in [pictureView, playerView, textView, card, grid, strip, details] as [NSView] {
             content.addSubview(view)
         }
+        textView.isHidden = true
+        card.isHidden = true
+        card.enter.target = self
+        card.enter.action = #selector(enterFolder(_:))
+        pager.isHidden = true
+        pager.back.target = self
+        pager.back.action = #selector(previousPage(_:))
+        pager.forward.target = self
+        pager.forward.action = #selector(nextPage(_:))
+        pager.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(pager)
+        soundName.font = .boldSystemFont(ofSize: 18)
+        soundName.textColor = .white
+        soundName.translatesAutoresizingMaskIntoConstraints = false
+        if let overlay = playerView.contentOverlayView {
+            overlay.addSubview(soundName)
+            NSLayoutConstraint.activate([
+                soundName.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                soundName.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            pager.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            pager.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -104),
+        ])
         UserDefaults.standard.register(defaults: ["thumbnails": true])
         strip.isHidden = !UserDefaults.standard.bool(forKey: "thumbnails")
         details.isHidden = !UserDefaults.standard.bool(forKey: "details")
         grid.isHidden = true
-        grid.onChoose = { [weak self] in self?.leaveGrid($0) }
+        grid.onChoose = { [weak self] in
+            self?.leaveGrid($0)
+            self?.enterFolder(nil)
+        }
         pictureView.onZoom = { [weak self] in
             self?.zoom = $0
             self?.updateTitle()
@@ -100,19 +140,20 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
         window.toolbarStyle = .unified
-        showMessage("Press ⌘O, or drop a picture, video or folder here.")
+        showMessage("Press ⌘O, or drop a file or folder here.")
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         content.fullScreen = true
-        window?.backgroundColor = .black
+        // Black surrounds pictures; text and the grid keep their own colours.
+        pictureView.backgroundColor = .black
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
         content.fullScreen = false
-        window?.backgroundColor = .windowBackgroundColor
+        pictureView.backgroundColor = .windowBackgroundColor
     }
 
     func window(
@@ -126,7 +167,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     func open(_ url: URL) {
         stopSlideshow()
-        guard let folder = openFolder(url, sort: sort, descending: descending) else {
+        guard let folder = openFolder(url, sort: sort, descending: descending, mediaOnly: mediaOnly)
+        else {
             showMessage("Cannot open \(url.lastPathComponent).")
             return
         }
@@ -176,7 +218,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     /// Lists the folder again, staying on `keep` or else the current file.
     private func refresh(keep: URL? = nil) {
         guard let directory,
-            let folder = openFolder(directory, sort: sort, descending: descending)
+            let folder = openFolder(
+                directory, sort: sort, descending: descending, mediaOnly: mediaOnly)
         else { return }
         let before = current
         let wanted = (keep ?? before)?.standardizedFileURL.path
@@ -204,7 +247,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         guard let url = current else { return }
         window?.title = url.lastPathComponent
         var subtitle = "\(index + 1) of \(files.count)"
-        if let zoom, !pictureView.isHidden { subtitle += " · \(zoom)%" }
+        if let zoom, !pictureView.isHidden, Kind.of(url) == .image { subtitle += " · \(zoom)%" }
         window?.subtitle = subtitle
     }
 
@@ -212,6 +255,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         guard !files.isEmpty else { return }
         stopSlideshow()
         stopVideo()
+        closeScene()
         loader.readAhead([])
         showOnly(grid)
         content.needsLayout = true
@@ -237,10 +281,11 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         endObserver = nil
         playerView.player?.pause()
         playerView.player = nil
+        soundName.stringValue = ""
     }
 
     private func showOnly(_ view: NSView) {
-        for candidate in [pictureView, playerView, message, grid] as [NSView] {
+        for candidate in [pictureView, playerView, textView, card, message, grid] as [NSView] {
             candidate.isHidden = candidate !== view
         }
         // The row would only repeat the grid.
@@ -265,6 +310,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         let generation = generation
         settle?.cancel()
         stopVideo()
+        closeScene()
         if !grid.isHidden { showOnly(pictureView) }
         fileWatch?.cancel()
         fileWatch = current.flatMap { watcher($0) }
@@ -282,9 +328,16 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         readAhead()
         strip.select(index)
 
-        if Kind.of(url) == .video {
+        let kind = Kind.of(url)
+        if kind == .video {
             pictureView.show(nil)
             showOnly(pictureView)
+            shown = generation
+        } else if kind != .image {
+            pictureView.show(nil)
+            card.show(url, symbol: kind.symbol, folder: kind == .folder)
+            showOnly(card)
+            window?.makeFirstResponder(nil)
             shown = generation
         } else if let ready = loader.quickReady(url) {
             showQuick(ready.picture, ready.complete, generation)
@@ -334,13 +387,126 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private func settled(_ generation: Int) {
         guard self.generation == generation, grid.isHidden, let url = current else { return }
         showDetails()
-        if Kind.of(url) == .video {
+        switch Kind.of(url) {
+        case .video, .audio:
             play(url, generation)
+        case .text, .other:
+            showText(url, generation)
+        case .folder:
+            break
+        case .image:
+            if ["stl", "obj", "3mf", "pdf"].contains(url.pathExtension.lowercased()) {
+                openScene(url, generation)
+            } else if loader.quickReady(url)?.complete != true {
+                loadFull(generation)
+            }
+            prefetch()
+        }
+    }
+
+    private func showText(_ url: URL, _ generation: Int) {
+        queue.async {
+            let text = fileText(url)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation, self.grid.isHidden else { return }
+                self.textView.show(text)
+                self.showOnly(self.textView)
+                self.window?.makeFirstResponder(self.textView.text)
+            }
+        }
+    }
+
+    private func closeScene() {
+        scene = nil
+        pager.isHidden = true
+        pictureView.onTurn = nil
+        redraw = false
+    }
+
+    /// Opens a model or PDF, so that it can be turned or paged through.
+    private func openScene(_ url: URL, _ generation: Int) {
+        queue.async {
+            // The picture of it says what is wrong, if anything.
+            guard let opened = Scene(url) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation, self.grid.isHidden else { return }
+                self.scene = opened
+                self.page = 0
+                self.view = (0.6, 0.5, 1)
+                if opened.pages > 1 {
+                    self.pager.show(page: 0, of: opened.pages)
+                    self.pager.isHidden = false
+                }
+                if opened.pages == 0 {
+                    self.pictureView.onTurn = { [weak self] in self?.turn($0) }
+                    // A picture still on its way would undo the turning.
+                    self.sharp = generation
+                    self.drawModel()
+                }
+            }
+        }
+    }
+
+    private func turn(_ by: Turn) {
+        switch by {
+        case .drag(let x, let y):
+            view.yaw += Float(x) * 0.01
+            view.pitch = min(max(view.pitch + Float(y) * 0.01, -1.57), 1.57)
+        case .zoom(let factor):
+            view.zoom = min(max(view.zoom * Float(factor), 0.05), 50)
+        }
+        drawModel()
+    }
+
+    /// Draws the model as now viewed; changes made meanwhile are drawn next.
+    private func drawModel() {
+        guard let scene, scene.pages == 0 else { return }
+        if drawing {
+            redraw = true
             return
         }
-        if loader.quickReady(url)?.complete != true { loadFull(generation) }
-        prefetch()
+        drawing = true
+        let scale = window?.backingScaleFactor ?? 1
+        let width = Int(max(pictureView.bounds.width * scale, 640))
+        let height = Int(max(pictureView.bounds.height * scale, 480))
+        let (yaw, pitch, zoom) = view
+        let generation = generation
+        scene.queue.async {
+            let image = scene.view(
+                yaw: yaw, pitch: pitch, zoom: zoom, width: width, height: height)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.drawing = false
+                if self.generation == generation, self.grid.isHidden, let image {
+                    self.showOnly(self.pictureView)
+                    self.pictureView.show(image, preview: true)
+                }
+                if self.redraw {
+                    self.redraw = false
+                    self.drawModel()
+                }
+            }
+        }
     }
+
+    private func turnPage(_ by: Int) {
+        guard let scene, scene.pages > 1 else { return }
+        let target = min(max(page + by, 0), scene.pages - 1)
+        if target == page { return }
+        page = target
+        pager.show(page: target, of: scene.pages)
+        let generation = generation
+        scene.queue.async {
+            let image = scene.page(target)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation, self.page == target else { return }
+                if let image { self.pictureView.show(image, preview: true) }
+            }
+        }
+    }
+
+    @objc func previousPage(_ sender: Any?) { turnPage(-1) }
+    @objc func nextPage(_ sender: Any?) { turnPage(1) }
 
     private func loadFull(_ generation: Int) {
         guard let url = current else { return }
@@ -380,7 +546,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             DispatchQueue.main.async {
                 guard let self, self.generation == generation else { return }
                 self.showMessage(
-                    "macOS cannot play this video format yet.\n\(url.lastPathComponent)")
+                    "macOS cannot play this format yet.\n\(url.lastPathComponent)")
             }
         }
         playerView.player = AVPlayer(playerItem: item)
@@ -392,6 +558,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             self.playerView.player?.seek(to: .zero)
             self.playerView.player?.play()
         }
+        soundName.stringValue = Kind.of(url) == .audio ? url.lastPathComponent : ""
         showOnly(playerView)
         playerView.player?.play()
     }
@@ -404,7 +571,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         let order = Array(0...Self.flipAhead) + (1...Self.flipBehind).map { -$0 }
         let wanted = order.compactMap { distance -> URL? in
             let i = ((index + distance * direction) % count + count) % count
-            return seen.insert(i).inserted && Kind.of(files[i]) != .video ? files[i] : nil
+            return seen.insert(i).inserted && Kind.of(files[i]) == .image ? files[i] : nil
         }
         loader.readAhead(wanted)
     }
@@ -425,7 +592,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         // Nearest first: the next one, the one just left, then further ahead.
         for distance in [1, -1, 2, 3] where count > 1 {
             let i = ((index + distance * direction) % count + count) % count
-            if i != index && Kind.of(files[i]) != .video && !wanted.contains(files[i]) {
+            if i != index && Kind.of(files[i]) == .image && !wanted.contains(files[i]) {
                 wanted.append(files[i])
             }
         }
@@ -442,6 +609,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     // MARK: Actions, shared by the menu, toolbar and keyboard.
+
+    @objc func fullScreenButton(_ sender: Any?) { window?.toggleFullScreen(nil) }
 
     @objc func toggleGrid(_ sender: Any?) {
         if grid.isHidden {
@@ -491,13 +660,40 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         refresh()
     }
 
+    /// Goes into the current file, if it is a folder.
+    @objc func enterFolder(_ sender: Any?) {
+        guard let url = current, Kind.of(url) == .folder else { return }
+        open(url)
+    }
+
+    /// Opens the folder above, on the one just left.
+    @objc func goUp(_ sender: Any?) {
+        guard let here = directory?.standardizedFileURL, here.path != "/" else { return }
+        open(here.deletingLastPathComponent())
+        if let at = files.firstIndex(where: { $0.standardizedFileURL.path == here.path }) {
+            index = at
+            strip.select(at)
+            grid.select(at)
+            updateTitle()
+        }
+    }
+
+    @objc func toggleMediaOnly(_ sender: Any?) {
+        mediaOnly.toggle()
+        UserDefaults.standard.set(mediaOnly, forKey: "mediaOnly")
+        refresh()
+    }
+
     @objc func renameItem(_ sender: Any?) {
         selectFromGrid()
         guard let url = current else { return }
         // Only the name is edited: losing the extension by accident would
         // leave a file that nothing recognises.
-        let ext = url.pathExtension
-        let field = NSTextField(string: url.deletingPathExtension().lastPathComponent)
+        // A folder's dots are part of its name.
+        let ext = Kind.of(url) == .folder ? "" : url.pathExtension
+        let field = NSTextField(
+            string: ext.isEmpty
+                ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent)
         field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         let alert = NSAlert()
         alert.messageText = "Rename"
@@ -530,6 +726,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             ← →   Previous, next
             Home, End   First, last
             G   Grid of thumbnails
+            Return, ⌘↑   Open folder, go up
+            Page Up, Page Down   Turn PDF pages
             + −, mouse wheel   Zoom
             0, 1   Fit window, actual size
             R, Shift R   Rotate
@@ -539,7 +737,6 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             Space   Play or pause, or next picture
             Shift ← →   Skip 5 seconds of video
             M, L   Mute, repeat video
-            Return in the grid   Open
             ⌘⌫   Move to Trash
             """
         alert.beginSheetModal(for: window!)
@@ -559,8 +756,6 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.allowedContentTypes = [.image, .movie, .folder]
-        panel.allowsOtherFileTypes = true
         panel.beginSheetModal(for: window!) { [weak self] response in
             if response == .OK, let url = panel.url { self?.open(url) }
         }
@@ -576,10 +771,21 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
     @objc func firstItem(_ sender: Any?) { go(to: 0) }
     @objc func lastItem(_ sender: Any?) { go(to: files.count - 1) }
-    @objc func fitToWindow(_ sender: Any?) { pictureView.fit() }
+    @objc func fitToWindow(_ sender: Any?) {
+        if pictureView.onTurn != nil {
+            view = (0.6, 0.5, 1)
+            drawModel()
+        } else {
+            pictureView.fit()
+        }
+    }
     @objc func actualSize(_ sender: Any?) { pictureView.actualSize() }
-    @objc func zoomIn(_ sender: Any?) { pictureView.zoom(by: 1.25) }
-    @objc func zoomOut(_ sender: Any?) { pictureView.zoom(by: 0.8) }
+    @objc func zoomIn(_ sender: Any?) {
+        if pictureView.onTurn != nil { turn(.zoom(1.25)) } else { pictureView.zoom(by: 1.25) }
+    }
+    @objc func zoomOut(_ sender: Any?) {
+        if pictureView.onTurn != nil { turn(.zoom(0.8)) } else { pictureView.zoom(by: 0.8) }
+    }
     @objc func rotateRight(_ sender: Any?) { pictureView.rotate(clockwise: true) }
     @objc func rotateLeft(_ sender: Any?) { pictureView.rotate(clockwise: false) }
 
@@ -644,7 +850,14 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             item.state = descending ? .on : .off
             return true
         }
-        let always: [Selector] = [#selector(openDocument(_:)), #selector(showShortcuts(_:))]
+        if item.action == #selector(toggleMediaOnly(_:)) {
+            item.state = mediaOnly ? .on : .off
+            return true
+        }
+        let always: [Selector] = [
+            #selector(openDocument(_:)), #selector(showShortcuts(_:)),
+            #selector(fullScreenButton(_:)),
+        ]
         return current != nil || always.contains { $0 == item.action }
     }
 
@@ -668,6 +881,25 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
                     return false
                 }
             }
+            return true
+        }
+        // Text scrolls for itself: up, down, the page keys, Home and End.
+        if !textView.isHidden && [126, 125, 116, 121, 115, 119].contains(event.keyCode) {
+            return false
+        }
+        if let scene, scene.pages > 1 {
+            switch event.keyCode {
+            case 126, 116:
+                previousPage(nil)
+                return true
+            case 125, 121:
+                nextPage(nil)
+                return true
+            default: break
+            }
+        }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            enterFolder(nil)
             return true
         }
         let shift = event.modifierFlags.contains(.shift)
@@ -725,17 +957,18 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         ("previous", "Previous", "chevron.left", #selector(previousItem(_:))),
         ("next", "Next", "chevron.right", #selector(nextItem(_:))),
         ("grid", "Grid", "square.grid.2x2", #selector(toggleGrid(_:))),
+        ("up", "Folder Above", "arrow.up", #selector(goUp(_:))),
         ("rotate", "Rotate", "rotate.right", #selector(rotateRight(_:))),
         ("trash", "Move to Trash", "trash", #selector(moveToTrash(_:))),
         (
             "fullscreen", "Full Screen", "arrow.up.left.and.arrow.down.right",
-            #selector(NSWindow.toggleFullScreen(_:))
+            #selector(fullScreenButton(_:))
         ),
     ]
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
-            .init("previous"), .init("next"), .flexibleSpace, .init("grid"), .init("rotate"),
+            .init("previous"), .init("next"), .init("up"), .flexibleSpace, .init("grid"), .init("rotate"),
             .init("trash"), .init("fullscreen"),
         ]
     }

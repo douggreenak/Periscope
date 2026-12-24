@@ -57,6 +57,11 @@ public sealed partial class MainWindow : Window
     private string shownStamp = "";
     private int turns;
     private Windows.Foundation.Point? dragFrom;
+    /// <summary>The model or PDF on screen, and how it is being looked at.</summary>
+    private Scene? scene;
+    private int page;
+    private float yaw, pitch, zoom = 1;
+    private bool drawing, redraw;
 
     public MainWindow(Loader loader, string? path)
     {
@@ -67,10 +72,13 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Periscope.ico"));
         Player.SetMediaPlayer(player);
-        player.MediaFailed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        player.MediaFailed += (_, error) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (CurrentFile is { } file && Native.KindOf(file) == Kind.Video)
-                ShowMessage("Windows cannot play this video. A codec may be missing.");
+            if (CurrentFile is { } file && Native.KindOf(file) is Kind.Video or Kind.Audio)
+                // MF_E_NO_AUDIO_PLAYBACK_DEVICE: nothing to do with the file.
+                ShowMessage(error.ExtendedErrorCode?.HResult == unchecked((int)0xC00D36FA)
+                    ? "This computer has no speakers or headphones to play sound on."
+                    : "Windows cannot play this file. A codec may be missing.");
         });
         timer.Tick += (_, _) => NextFrame();
         settle.Tick += (_, _) => Settled();
@@ -88,7 +96,7 @@ public sealed partial class MainWindow : Window
         Wire();
         RestoreWindow();
         WireUpdates();
-        ShowMessage("Press Ctrl+O, or drop a picture, video or folder here.");
+        ShowMessage("Press Ctrl+O, or drop a file or folder here.");
         Root.Loaded += (_, _) =>
         {
             Root.Focus(FocusState.Programmatic);
@@ -115,6 +123,7 @@ public sealed partial class MainWindow : Window
         SortDate.IsChecked = settings.Sort == SortOrder.Date;
         SortSize.IsChecked = settings.Sort == SortOrder.Size;
         SortReverse.IsChecked = settings.Descending;
+        MediaOnlyButton.IsChecked = settings.MediaOnly;
         ApplyLayout();
         AppWindow.Closing += (_, _) => SaveSettings();
     }
@@ -137,7 +146,8 @@ public sealed partial class MainWindow : Window
         TitleBar.Visibility = Bar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
         // In full screen the row lies over the picture, and shows only while
         // the pointer is near the bottom.
-        Root.Background = new SolidColorBrush(full ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.Transparent);
+        // Black surrounds pictures and video; text and the grid keep their colours.
+        Scroller.Background = full ? new SolidColorBrush(Microsoft.UI.Colors.Black) : null;
         Grid.SetRow(Strip, full ? 2 : 3);
         Strip.VerticalAlignment = VerticalAlignment.Bottom;
         Strip.Background = full
@@ -157,7 +167,18 @@ public sealed partial class MainWindow : Window
     private void Wire()
     {
         FullButton.Click += (_, _) => ToggleFullScreen();
-        Root.PointerMoved += (_, e) =>
+        UpButton.Click += (_, _) => GoUp();
+        EnterButton.Click += (_, _) => EnterFolder();
+        PageBackButton.Click += (_, _) => TurnPage(-1);
+        PageForwardButton.Click += (_, _) => TurnPage(1);
+        MediaOnlyButton.Click += (_, _) =>
+        {
+            settings.MediaOnly = MediaOnlyButton.IsChecked == true;
+            SaveSettings();
+            Refresh();
+        };
+        // Also the moves that the text view keeps to itself.
+        Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
         {
             if (!IsFullScreen) return;
             var near = e.GetCurrentPoint(Root).Position.Y > Root.ActualHeight - 110;
@@ -166,7 +187,7 @@ public sealed partial class MainWindow : Window
             ApplyLayout();
             // It was not laid out while hidden.
             if (near && CurrentFile is { } file) Strip.ScrollIntoView(file);
-        };
+        }), handledEventsToo: true);
         OpenButton.Click += (_, _) => ChooseFile();
         PreviousButton.Click += (_, _) => Go(index - 1);
         NextButton.Click += (_, _) => Go(index + 1);
@@ -187,7 +208,7 @@ public sealed partial class MainWindow : Window
         {
             // Only on a picture, not on the space around them.
             if ((e.OriginalSource as FrameworkElement)?.DataContext is string)
-                LeaveGrid(Tiles.SelectedIndex);
+                ChooseInGrid();
         };
         Tiles.ContainerContentChanging += (_, e) => FillThumbnail(e);
         Scroller.ViewChanged += (_, _) => UpdateTitle();
@@ -222,12 +243,19 @@ public sealed partial class MainWindow : Window
         {
             var point = e.GetCurrentPoint(Scroller);
             var factor = point.Properties.MouseWheelDelta > 0 ? 1.2f : 1 / 1.2f;
+            e.Handled = true;
+            if (IsModel)
+            {
+                ZoomModel(factor);
+                return;
+            }
             ZoomTo(Scroller.ZoomFactor * factor, point.Position);
             e.Handled = true;
         };
         Surface.PointerPressed += (_, e) =>
         {
-            if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+            // A finger pans a picture by itself, but must be followed to turn a model.
+            if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse && !IsModel) return;
             dragFrom = e.GetCurrentPoint(Scroller).Position;
             Surface.CapturePointer(e.Pointer);
         };
@@ -235,6 +263,14 @@ public sealed partial class MainWindow : Window
         {
             if (dragFrom is not { } from) return;
             var to = e.GetCurrentPoint(Scroller).Position;
+            if (IsModel)
+            {
+                yaw += (float)(to.X - from.X) * 0.01f;
+                pitch = Math.Clamp(pitch + (float)(to.Y - from.Y) * 0.01f, -1.57f, 1.57f);
+                dragFrom = to;
+                DrawModel();
+                return;
+            }
             Scroller.ChangeView(
                 Scroller.HorizontalOffset + from.X - to.X,
                 Scroller.VerticalOffset + from.Y - to.Y, null, true);
@@ -256,6 +292,18 @@ public sealed partial class MainWindow : Window
         if (asking) return;
         var handled = true;
         var video = Player.Visibility == Visibility.Visible;
+        if (e.Key == VirtualKey.Up && e.KeyStatus.IsMenuKeyDown)
+        {
+            GoUp();
+            e.Handled = true;
+            return;
+        }
+        // Text scrolls and copies for itself.
+        if (!InGrid && TextView.Visibility == Visibility.Visible &&
+            (e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown
+                or VirtualKey.Home or VirtualKey.End ||
+             e.Key == VirtualKey.C && Down(VirtualKey.Control) && TextView.SelectionLength > 0))
+            return;
         // Every picture passed gets seen: a held key waits for the screen.
         var flips = !InGrid && !Down(VirtualKey.Control) && !Down(VirtualKey.Shift) && !video &&
             e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.PageUp or
@@ -272,7 +320,7 @@ public sealed partial class MainWindow : Window
             if (Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
             switch (e.Key)
             {
-                case VirtualKey.Enter: LeaveGrid(Tiles.SelectedIndex); break;
+                case VirtualKey.Enter: ChooseInGrid(); break;
                 case VirtualKey.G or VirtualKey.Escape: ToggleGrid(); break;
                 case VirtualKey.Delete: Trash(); break;
                 case VirtualKey.F2: Rename(); break;
@@ -295,6 +343,9 @@ public sealed partial class MainWindow : Window
         }
         else switch (e.Key)
         {
+            case VirtualKey.PageUp or VirtualKey.Up when scene?.Pages > 1: TurnPage(-1); break;
+            case VirtualKey.PageDown or VirtualKey.Down when scene?.Pages > 1: TurnPage(1); break;
+            case VirtualKey.Enter: EnterFolder(); break;
             case VirtualKey.Left when video && Down(VirtualKey.Shift): Seek(-5); break;
             case VirtualKey.Right when video && Down(VirtualKey.Shift): Seek(5); break;
             case VirtualKey.G: ToggleGrid(); break;
@@ -318,9 +369,16 @@ public sealed partial class MainWindow : Window
                 }
                 else Go(index + 1);
                 break;
-            case VirtualKey.Add or (VirtualKey)187: ZoomTo(Scroller.ZoomFactor * 1.25f, null); break;
-            case VirtualKey.Subtract or (VirtualKey)189: ZoomTo(Scroller.ZoomFactor * 0.8f, null); break;
-            case VirtualKey.Number0 or VirtualKey.NumberPad0: Fit(); break;
+            case VirtualKey.Add or (VirtualKey)187: ZoomBy(1.25f); break;
+            case VirtualKey.Subtract or (VirtualKey)189: ZoomBy(0.8f); break;
+            case VirtualKey.Number0 or VirtualKey.NumberPad0:
+                if (IsModel)
+                {
+                    ResetModel();
+                    DrawModel();
+                }
+                else Fit();
+                break;
             case VirtualKey.Number1 or VirtualKey.NumberPad1: ActualSize(); break;
             case VirtualKey.R: Rotate(Down(VirtualKey.Shift) ? 3 : 1); break;
             case VirtualKey.F or VirtualKey.F11: ToggleFullScreen(); break;
@@ -338,7 +396,7 @@ public sealed partial class MainWindow : Window
     private void Open(string path)
     {
         StopSlideshow();
-        if (Native.OpenFolder(path, settings.Sort, settings.Descending) is not { } folder)
+        if (Native.OpenFolder(path, settings.Sort, settings.Descending, settings.MediaOnly) is not { } folder)
         {
             ShowMessage($"Cannot open {Path.GetFileName(path)}.");
             return;
@@ -371,7 +429,8 @@ public sealed partial class MainWindow : Window
         {
             watcher = new FileSystemWatcher(folder)
             {
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite |
+                    NotifyFilters.Size,
             };
         }
         catch (Exception e) when (e is ArgumentException or IOException)
@@ -401,7 +460,7 @@ public sealed partial class MainWindow : Window
     private void Refresh(string? keep = null)
     {
         if (directory == null ||
-            Native.OpenFolder(directory, settings.Sort, settings.Descending) is not { } folder)
+            Native.OpenFolder(directory, settings.Sort, settings.Descending, settings.MediaOnly) is not { } folder)
             return;
         var before = CurrentFile;
         var wanted = keep ?? before;
@@ -455,7 +514,7 @@ public sealed partial class MainWindow : Window
         TitleText.Text = name;
         Title = $"{name} - Periscope";
         var count = $"{index + 1} of {files.Count}";
-        if (!InGrid && Scroller.Visibility == Visibility.Visible && !isPreview &&
+        if (!InGrid && Scroller.Visibility == Visibility.Visible && !isPreview && Native.KindOf(file) == Kind.Image &&
             bitmap != null && Photo.Width > 0)
             count += $" · {Math.Round(Photo.Width * Scroller.ZoomFactor * Density / bitmap.PixelWidth * 100)}%";
         CountText.Text = count;
@@ -471,6 +530,7 @@ public sealed partial class MainWindow : Window
         timer.Stop();
         player.Pause();
         player.Source = null;
+        CloseScene();
         Stage.Visibility = Visibility.Collapsed;
         Tiles.Visibility = Visibility.Visible;
         ApplyLayout();
@@ -499,6 +559,13 @@ public sealed partial class MainWindow : Window
         picture = null;
         Photo.Source = null;
         Show();
+    }
+
+    /// <summary>Shows the highlighted file, or goes into it if it is a folder.</summary>
+    private void ChooseInGrid()
+    {
+        LeaveGrid(Tiles.SelectedIndex);
+        EnterFolder();
     }
 
     private void ToggleGrid()
@@ -535,8 +602,10 @@ public sealed partial class MainWindow : Window
         if (CurrentFile is not { } file) return;
         // Only the name is edited: losing the extension by accident would
         // leave a file that nothing recognises.
-        var extension = Path.GetExtension(file);
-        var name = Path.GetFileNameWithoutExtension(file);
+        // A folder's dots are part of its name.
+        var isFolder = Directory.Exists(file);
+        var extension = isFolder ? "" : Path.GetExtension(file);
+        var name = isFolder ? Path.GetFileName(file) : Path.GetFileNameWithoutExtension(file);
         var box = new TextBox { Text = name };
         var panel = new StackPanel { Spacing = 8, MinWidth = 320 };
         panel.Children.Add(box);
@@ -569,7 +638,8 @@ public sealed partial class MainWindow : Window
         {
             player.Source = null;
             // Refuses to replace another file.
-            File.Move(file, target);
+            if (isFolder) Directory.Move(file, target);
+            else File.Move(file, target);
             Refresh(target);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -604,6 +674,8 @@ public sealed partial class MainWindow : Window
             ← →   Previous, next
             Home, End   First, last
             G   Grid of thumbnails
+            Enter, Alt+↑   Open folder, go up
+            Page Up, Page Down   Turn PDF pages
             + −, mouse wheel   Zoom
             0, 1   Fit window, actual size
             R, Shift+R   Rotate
@@ -650,8 +722,9 @@ public sealed partial class MainWindow : Window
 
     private void ShowOnly(FrameworkElement element)
     {
-        foreach (var candidate in new FrameworkElement[] { Scroller, Player, Message })
+        foreach (var candidate in new FrameworkElement[] { Scroller, Player, Message, TextView, Card })
             candidate.Visibility = candidate == element ? Visibility.Visible : Visibility.Collapsed;
+        SoundName.Visibility = Visibility.Collapsed;
     }
 
     private void ShowMessage(string text)
@@ -671,6 +744,7 @@ public sealed partial class MainWindow : Window
         timer.Stop();
         player.Pause();
         player.Source = null;
+        CloseScene();
         HideGrid();
         shownStamp = CurrentFile is { } onScreen ? Stamp(onScreen) : "";
         // Nothing but the pictures coming up should compete with this one.
@@ -693,11 +767,21 @@ public sealed partial class MainWindow : Window
             (Strip.ContainerFromIndex(index) as ListViewItem)?.StartBringIntoView(
                 new BringIntoViewOptions { HorizontalAlignmentRatio = 0.5, AnimationDesired = false }));
 
-        if (Native.KindOf(file) == Kind.Video)
+        var kind = Native.KindOf(file);
+        if (kind != Kind.Image)
         {
             picture = null;
             Photo.Source = null;
-            ShowOnly(Scroller);
+            if (kind == Kind.Video) ShowOnly(Scroller);
+            else
+            {
+                CardIcon.Glyph = Glyph(kind);
+                CardName.Text = Path.GetFileName(file);
+                EnterButton.Visibility = kind == Kind.Folder ? Visibility.Visible : Visibility.Collapsed;
+                ShowOnly(Card);
+                // The text just left must not keep the keyboard.
+                Root.Focus(FocusState.Programmatic);
+            }
             shown = wanted;
         }
         else if (loader.QuickReady(file) is { } ready)
@@ -744,14 +828,167 @@ public sealed partial class MainWindow : Window
         settle.Stop();
         if (InGrid || CurrentFile is not { } file) return;
         ShowDetails();
-        if (Native.KindOf(file) == Kind.Video)
+        switch (Native.KindOf(file))
         {
-            player.Source = MediaSource.CreateFromUri(new Uri(file));
-            ShowOnly(Player);
+            case Kind.Video or Kind.Audio:
+                player.Source = MediaSource.CreateFromUri(new Uri(file));
+                ShowOnly(Player);
+                if (Native.KindOf(file) == Kind.Audio)
+                {
+                    SoundName.Text = Path.GetFileName(file);
+                    SoundName.Visibility = Visibility.Visible;
+                }
+                break;
+            case Kind.Text:
+                ShowText(file, generation);
+                break;
+            case Kind.Image:
+                if (Path.GetExtension(file).ToLowerInvariant() is ".stl" or ".obj" or ".3mf" or ".pdf")
+                    OpenScene(file, generation);
+                else if (loader.QuickReady(file) is not { Complete: true })
+                    LoadFull(generation);
+                Prefetch();
+                break;
+        }
+    }
+
+    private static string Glyph(Kind kind) => kind switch
+    {
+        Kind.Image => "\uE91B",
+        Kind.Video => "\uE714",
+        Kind.Audio => "\uE8D6",
+        Kind.Folder => "\uE8B7",
+        _ => "\uE8A5",
+    };
+
+    private async void ShowText(string file, int wanted)
+    {
+        var text = await Task.Run(() => Native.Text(file));
+        if (wanted != generation || InGrid) return;
+        TextView.Text = text;
+        ShowOnly(TextView);
+        TextView.Focus(FocusState.Programmatic);
+    }
+
+    private bool IsModel => scene is { Pages: 0 };
+
+    private void CloseScene()
+    {
+        scene?.Dispose();
+        scene = null;
+        redraw = false;
+        PagerBar.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Opens a model or PDF, so that it can be turned or paged through.</summary>
+    private async void OpenScene(string file, int wanted)
+    {
+        // It draws the first view itself if the quick one failed.
+        var opened = await Task.Run(() => Scene.Open(file));
+        if (opened == null)
+        {
+            // The full load says what is wrong.
+            if (wanted == generation && sharp != wanted) LoadFull(wanted);
             return;
         }
-        if (loader.QuickReady(file) is not { Complete: true }) LoadFull(generation);
-        Prefetch();
+        if (wanted != generation || InGrid)
+        {
+            opened.Dispose();
+            return;
+        }
+        scene = opened;
+        page = 0;
+        ResetModel();
+        if (opened.Pages > 1)
+        {
+            PageText.Text = $"1 of {opened.Pages}";
+            PagerBar.Visibility = Visibility.Visible;
+        }
+        if (opened.Pages == 0)
+        {
+            // A picture still on its way would undo the turning.
+            sharp = wanted;
+            DrawModel();
+        }
+    }
+
+    private void ResetModel() => (yaw, pitch, zoom) = (0.6f, 0.5f, 1);
+
+    private void ZoomModel(float by)
+    {
+        zoom = Math.Clamp(zoom * by, 0.05f, 50);
+        DrawModel();
+    }
+
+    private void ZoomBy(float factor)
+    {
+        if (IsModel) ZoomModel(factor);
+        else ZoomTo(Scroller.ZoomFactor * factor, null);
+    }
+
+    /// <summary>Draws the model as now viewed; changes made meanwhile are drawn next.</summary>
+    private async void DrawModel()
+    {
+        if (scene is not { Pages: 0 } model) return;
+        if (drawing)
+        {
+            redraw = true;
+            return;
+        }
+        drawing = true;
+        var wanted = generation;
+        var width = (int)Math.Max(Stage.ActualWidth * Density, 640);
+        var height = (int)Math.Max(Stage.ActualHeight * Density, 480);
+        var (y, p, z) = (yaw, pitch, zoom);
+        var drawn = await Task.Run(() => model.View(y, p, z, width, height));
+        drawing = false;
+        if (wanted == generation && !InGrid && drawn != null) ShowDrawn(drawn);
+        if (redraw)
+        {
+            redraw = false;
+            DrawModel();
+        }
+    }
+
+    private void ShowDrawn(Picture drawn)
+    {
+        isPreview = true;
+        picture = drawn;
+        frame = 0;
+        ShowOnly(Scroller);
+        Draw();
+        Fit();
+    }
+
+    private async void TurnPage(int by)
+    {
+        if (scene is not { Pages: > 1 } document) return;
+        var target = Math.Clamp(page + by, 0, document.Pages - 1);
+        if (target == page) return;
+        page = target;
+        PageText.Text = $"{target + 1} of {document.Pages}";
+        var wanted = generation;
+        var drawn = await Task.Run(() => document.Page(target));
+        if (wanted == generation && page == target && drawn != null) ShowDrawn(drawn);
+    }
+
+    /// <summary>Goes into the current file, if it is a folder.</summary>
+    private void EnterFolder()
+    {
+        if (CurrentFile is { } folder && Directory.Exists(folder)) Open(folder);
+    }
+
+    /// <summary>Opens the folder above, on the one just left.</summary>
+    private void GoUp()
+    {
+        if (directory is not { } here || Path.GetDirectoryName(here) is not { } above) return;
+        Open(above);
+        var at = files.FindIndex(f => string.Equals(f, here, StringComparison.OrdinalIgnoreCase));
+        if (at < 0) return;
+        index = at;
+        Strip.SelectedIndex = Tiles.SelectedIndex = at;
+        Tiles.ScrollIntoView(files[at]);
+        UpdateTitle();
     }
 
     private async void LoadFull(int wanted)
@@ -808,7 +1045,7 @@ public sealed partial class MainWindow : Window
         {
             var distance = step <= FlipAhead ? step : FlipAhead - step;
             var i = ((index + distance * direction) % files.Count + files.Count) % files.Count;
-            if (seen.Add(i) && Native.KindOf(files[i]) != Kind.Video) wanted.Add(files[i]);
+            if (seen.Add(i) && Native.KindOf(files[i]) == Kind.Image) wanted.Add(files[i]);
         }
         loader.ReadAhead(wanted);
     }
@@ -819,12 +1056,25 @@ public sealed partial class MainWindow : Window
         var cell = (Grid)e.ItemContainer.ContentTemplateRoot;
         var file = (string)e.Item;
         ToolTipService.SetToolTip(cell, Path.GetFileName(file));
+        var kind = Native.KindOf(file);
+        ((FontIcon)cell.Children[0]).Glyph = Glyph(kind);
+        var name = (TextBlock)cell.Children[2];
+        name.Text = Path.GetFileName(file);
+        // The row of thumbnails names only what a picture does not show.
+        name.Visibility = e.ItemContainer is GridViewItem || kind != Kind.Image
+            ? Visibility.Visible : Visibility.Collapsed;
         _ = LoadThumbnail((Image)cell.Children[1], file);
     }
 
     private async Task LoadThumbnail(Image image, string file)
     {
         image.Tag = file;
+        var kind = Native.KindOf(file);
+        if (kind is not (Kind.Image or Kind.Video))
+        {
+            image.Source = null;
+            return;
+        }
         var stamp = Stamp(file);
         if (thumbnails.TryGetValue(file, out var known))
         {
@@ -838,7 +1088,7 @@ public sealed partial class MainWindow : Window
             // The cell may have been reused while this waited its turn.
             if (!Equals(image.Tag, file)) return;
             ImageSource? source = null;
-            var small = Native.KindOf(file) == Kind.Video ? null : await loader.ThumbnailAsync(file, 192);
+            var small = kind == Kind.Video ? null : await loader.ThumbnailAsync(file, 192);
             if (small != null)
             {
                 var target = new WriteableBitmap(small.Width, small.Height);
@@ -915,7 +1165,7 @@ public sealed partial class MainWindow : Window
         foreach (var distance in files.Count > 1 ? new[] { 1, -1, 2, 3 } : Array.Empty<int>())
         {
             var i = ((index + distance * direction) % files.Count + files.Count) % files.Count;
-            if (i != index && Native.KindOf(files[i]) != Kind.Video && !wanted.Contains(files[i]))
+            if (i != index && Native.KindOf(files[i]) == Kind.Image && !wanted.Contains(files[i]))
                 wanted.Add(files[i]);
         }
         loader.Prefetch(wanted);

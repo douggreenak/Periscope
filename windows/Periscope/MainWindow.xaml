@@ -24,6 +24,11 @@
             <AppBarButton x:Name="OpenButton" Icon="OpenFile" Label="Open (Ctrl+O)" ToolTipService.ToolTip="Open (Ctrl+O)" />
             <AppBarButton x:Name="PreviousButton" Icon="Back" Label="Previous" ToolTipService.ToolTip="Previous (Left)" />
             <AppBarButton x:Name="NextButton" Icon="Forward" Label="Next" ToolTipService.ToolTip="Next (Right)" />
+            <AppBarButton x:Name="UpButton" Label="Folder above" ToolTipService.ToolTip="Folder above (Alt+Up)">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE74A;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <AppBarButton x:Name="GridButton" Label="Grid" ToolTipService.ToolTip="Grid (G)">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xF0E2;" />
@@ -44,6 +49,7 @@
                 <AppBarButton x:Name="ActualButton" Label="Actual size" />
                 <AppBarButton x:Name="FullScreenButton" Label="Full screen (F)" />
                 <AppBarButton x:Name="SlideshowButton" Label="Slideshow (S)" />
+                <AppBarToggleButton x:Name="MediaOnlyButton" Label="Photos and videos only" />
                 <AppBarButton Label="Sort by">
                     <AppBarButton.Flyout>
                         <MenuFlyout>
@@ -84,8 +90,13 @@
             <ListView.ItemTemplate>
                 <DataTemplate>
                     <Grid Width="96" Height="72">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <FontIcon Glyph="&#xE91B;" FontSize="28" Opacity="0.5" />
                         <Image Stretch="Uniform" />
+                        <TextBlock Grid.Row="1" FontSize="10" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </Grid>
                 </DataTemplate>
             </ListView.ItemTemplate>
@@ -96,8 +107,13 @@
             <GridView.ItemTemplate>
                 <DataTemplate>
                     <Grid Width="176" Height="136">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <FontIcon Glyph="&#xE91B;" FontSize="36" Opacity="0.5" />
                         <Image Stretch="Uniform" />
+                        <TextBlock Grid.Row="1" FontSize="12" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </Grid>
                 </DataTemplate>
             </GridView.ItemTemplate>
@@ -117,9 +133,34 @@
                 </Grid>
             </ScrollViewer>
             <MediaPlayerElement x:Name="Player" AreTransportControlsEnabled="True" AutoPlay="True" Visibility="Collapsed" />
+            <TextBlock x:Name="SoundName" Style="{StaticResource SubtitleTextBlockStyle}" Margin="32"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+                       TextWrapping="Wrap" TextAlignment="Center" Visibility="Collapsed" />
+            <TextBox x:Name="TextView" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                     IsSpellCheckEnabled="False" FontFamily="Consolas" FontSize="13" BorderThickness="0"
+                     Padding="14,10" Visibility="Collapsed"
+                     ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+            <StackPanel x:Name="Card" Spacing="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Visibility="Collapsed">
+                <FontIcon x:Name="CardIcon" FontSize="72" Opacity="0.6" />
+                <TextBlock x:Name="CardName" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap"
+                           TextAlignment="Center" Margin="32,0" />
+                <Button x:Name="EnterButton" Content="Open" HorizontalAlignment="Center" IsTabStop="False" />
+            </StackPanel>
             <TextBlock x:Name="Message" TextWrapping="Wrap" TextAlignment="Center" Margin="32"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <StackPanel x:Name="PagerBar" Orientation="Horizontal" Spacing="12" Padding="10,6" CornerRadius="8"
+                        HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,20"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Visibility="Collapsed">
+                <Button x:Name="PageBackButton" IsTabStop="False" ToolTipService.ToolTip="Previous page (Page Up)">
+                    <FontIcon Glyph="&#xE76B;" FontSize="12" />
+                </Button>
+                <TextBlock x:Name="PageText" VerticalAlignment="Center" />
+                <Button x:Name="PageForwardButton" IsTabStop="False" ToolTipService.ToolTip="Next page (Page Down)">
+                    <FontIcon Glyph="&#xE76C;" FontSize="12" />
+                </Button>
+            </StackPanel>
         </Grid>
     </Grid>
 </Window>

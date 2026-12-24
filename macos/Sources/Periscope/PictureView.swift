@@ -1,5 +1,11 @@
 import AppKit
 
+/// What the mouse asks of a 3D model.
+enum Turn {
+    case drag(CGFloat, CGFloat)
+    case zoom(CGFloat)
+}
+
 /// Shows one picture with the system's own scrolling, pinch zoom and momentum.
 final class PictureView: NSScrollView {
     private let surface = SurfaceView()
@@ -10,6 +16,8 @@ final class PictureView: NSScrollView {
     private var isPreview = false
     /// Told the zoom, in percent of actual size, when it changes.
     var onZoom: ((Int?) -> Void)?
+    /// Set while a model is shown: the mouse then turns it.
+    var onTurn: ((Turn) -> Void)?
 
     private func reportZoom() {
         let known = image != nil && !isPreview
@@ -131,9 +139,20 @@ final class PictureView: NSScrollView {
         if fitted, image != nil { fit() }
     }
 
+    override func magnify(with event: NSEvent) {
+        if let onTurn {
+            onTurn(.zoom(1 + event.magnification))
+        } else {
+            super.magnify(with: event)
+        }
+    }
+
     /// A mouse wheel zooms; a trackpad scrolls and pinches as usual.
     override func scrollWheel(with event: NSEvent) {
-        if event.hasPreciseScrollingDeltas {
+        if let onTurn {
+            let step: CGFloat = event.hasPreciseScrollingDeltas ? 0.01 : 0.18
+            onTurn(.zoom(exp(event.scrollingDeltaY * step)))
+        } else if event.hasPreciseScrollingDeltas {
             super.scrollWheel(with: event)
         } else if event.scrollingDeltaY != 0 {
             fitted = false
@@ -160,6 +179,10 @@ private final class SurfaceView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let scroll = enclosingScrollView else { return }
+        if let turn = (scroll as? PictureView)?.onTurn {
+            turn(.drag(event.deltaX, event.deltaY))
+            return
+        }
         let clip = scroll.contentView
         var origin = clip.bounds.origin
         origin.x -= event.deltaX / scroll.magnification
