@@ -433,3 +433,31 @@ fn details_of_a_misnamed_picture_include_its_size() {
         .iter()
         .any(|(k, v)| *k == "Dimensions" && v.starts_with("30 × 20")));
 }
+
+#[test]
+fn pictures_claiming_impossible_sizes_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    // A BMP header for a 500,000 x 500,000 picture with no pixels behind it.
+    let mut bmp = b"BM".to_vec();
+    bmp.extend([54, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+    bmp.extend(500_000u32.to_le_bytes());
+    bmp.extend(500_000u32.to_le_bytes());
+    bmp.extend([1, 0, 24, 0]);
+    bmp.extend([0; 24]);
+    // The same claim in a PPM.
+    let ppm = b"P6 500000 500000 255\n".to_vec();
+    for (name, data) in [("huge.bmp", bmp), ("huge.ppm", ppm)] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        assert!(decode(&path).is_err(), "{name}");
+        assert!(periscope_core::thumbnail(&path, 192).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_picture_with_no_width_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.pbm");
+    std::fs::write(&path, b"P4 0 9\n").unwrap();
+    assert!(decode(&path).is_err());
+}

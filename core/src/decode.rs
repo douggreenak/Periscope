@@ -59,6 +59,15 @@ impl Image {
 
 /// Decodes a picture, upright and ready to draw, in RGBA order.
 pub fn decode(path: &Path) -> Result<Image, Error> {
+    let picture = decode_any(path)?;
+    // Some damaged files parse cleanly into nothing at all.
+    if picture.width == 0 || picture.height == 0 {
+        return Err(failed("the picture is empty"));
+    }
+    Ok(picture)
+}
+
+fn decode_any(path: &Path) -> Result<Image, Error> {
     let ext = extension(path);
     if ext == "svg" || ext == "svgz" {
         return svg(path);
@@ -109,6 +118,13 @@ fn tiff_profile(path: &Path) -> Option<Vec<u8>> {
         exif::Value::Undefined(data, _) => Some(data.clone()),
         _ => None,
     }
+}
+
+/// Whether decoding would need more memory than any real picture: damaged
+/// headers ask for hundreds of gigabytes, which ends the whole app.
+fn oversized(decoder: &impl ImageDecoder) -> bool {
+    let (width, height) = decoder.dimensions();
+    decoder.total_bytes() > MAX_BYTES || width as u64 * height as u64 * 4 > MAX_BYTES
 }
 
 fn unsupported_or_failed(e: image::ImageError) -> Error {
@@ -209,6 +225,10 @@ pub(crate) fn jpeg_reduced(data: &[u8], max: u32) -> Option<Image> {
     let mut decoder = jpeg_decoder::Decoder::new(data);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
+    // Progressive files need working memory for the full size.
+    if u64::from(info.width) * u64::from(info.height) * 4 > MAX_BYTES {
+        return None;
+    }
     let long = u32::from(info.width.max(info.height));
     if long < max.saturating_mul(2) {
         return None;
@@ -251,6 +271,10 @@ pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
     }
     let icc = decoder.icc_profile().ok().flatten().or(fallback_icc);
 
+    // The limits above do not cover the buffer for the finished picture.
+    if oversized(&decoder) {
+        return Err(failed("too large"));
+    }
     let picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
     let mut picture = finish(picture, icc.as_deref());
     if let Some(frame) = picture.frames.pop() {
@@ -563,8 +587,7 @@ pub(crate) fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
 fn jxl(path: &Path) -> Result<Image, Error> {
     let file = BufReader::new(File::open(path).map_err(failed)?);
     let mut decoder = jxl_oxide::integration::JxlDecoder::new(file).map_err(failed)?;
-    let (width, height) = decoder.dimensions();
-    if decoder.total_bytes() > MAX_BYTES || width as u64 * height as u64 * 4 > MAX_BYTES {
+    if oversized(&decoder) {
         return Err(failed("too large"));
     }
     let icc = decoder.icc_profile().ok().flatten();
