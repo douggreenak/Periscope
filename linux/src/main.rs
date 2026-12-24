@@ -7,8 +7,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use periscope_core::{Loader, PixelOrder};
 
+mod browser;
 mod canvas;
-mod strip;
+mod settings;
 mod window;
 
 const APP_ID: &str = "io.github.douggreenak.Periscope";

@@ -20,6 +20,9 @@ mod imp {
         pub pointer: Cell<(f64, f64)>,
         /// A stand-in for a larger picture, so it may be drawn bigger than it is.
         pub preview: Cell<bool>,
+        /// Told the zoom, in percent of actual size, when it changes.
+        pub on_zoom: RefCell<Option<Box<dyn Fn(Option<u32>)>>>,
+        pub reported: Cell<Option<u32>>,
     }
 
     #[glib::object_subclass]
@@ -47,6 +50,7 @@ mod imp {
                 return;
             };
             let scale = obj.scale();
+            obj.report_zoom(scale);
             let (w, h) = (
                 texture.width() as f32 * scale as f32,
                 texture.height() as f32 * scale as f32,
@@ -107,6 +111,27 @@ impl Canvas {
     pub fn show_preview(&self, texture: gdk::Texture) {
         self.show_picture(Some(texture));
         self.imp().preview.set(true);
+    }
+
+    pub fn connect_zoom(&self, report: impl Fn(Option<u32>) + 'static) {
+        self.imp().on_zoom.replace(Some(Box::new(report)));
+    }
+
+    /// Passes on the zoom once drawing is over, as changing labels must wait.
+    fn report_zoom(&self, scale: f64) {
+        let imp = self.imp();
+        let percent = (!imp.preview.get())
+            .then(|| (scale * self.scale_factor() as f64 * 100.0).round() as u32);
+        if imp.reported.replace(percent) != percent {
+            let canvas = self.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(canvas) = canvas.upgrade() {
+                    if let Some(report) = &*canvas.imp().on_zoom.borrow() {
+                        report(canvas.imp().reported.get());
+                    }
+                }
+            });
+        }
     }
 
     /// Replaces the pixels, keeping the view: used for animation frames.

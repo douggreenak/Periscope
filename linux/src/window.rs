@@ -8,12 +8,17 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind};
 
+use crate::browser::Browser;
 use crate::canvas::Canvas;
-use crate::strip::Strip;
+use crate::settings::{sort_from_name, sort_name, Settings};
 
 /// How far to read ahead, in the direction of travel and behind.
 const PICTURES_AHEAD: isize = 3;
 const PICTURES_BEHIND: isize = 1;
+/// How long a slideshow shows each picture.
+const SLIDE: Duration = Duration::from_secs(4);
+/// Changes to a folder often come in bursts; wait for them to settle.
+const SETTLE: Duration = Duration::from_millis(300);
 
 pub struct Viewer {
     pub window: adw::ApplicationWindow,
@@ -23,7 +28,15 @@ pub struct Viewer {
     video: gtk::Video,
     status: adw::StatusPage,
     toasts: adw::ToastOverlay,
-    strip: Strip,
+    browser: Browser,
+    settings: RefCell<Settings>,
+    /// The folder being shown, and the watch on it.
+    folder: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
+    rescan: RefCell<Option<glib::SourceId>>,
+    slideshow: RefCell<Option<glib::SourceId>>,
+    zoom: Cell<Option<u32>>,
+    video_muted: Cell<bool>,
+    video_loop: Cell<bool>,
     split: adw::OverlaySplitView,
     details: adw::PreferencesPage,
     details_group: RefCell<Option<adw::PreferencesGroup>>,
@@ -64,19 +77,50 @@ impl Viewer {
             "win.previous",
         ));
         header.pack_start(&button("go-next-symbolic", "Next (→)", "win.next"));
+        header.pack_start(&button("view-grid-symbolic", "Grid (G)", "win.grid"));
 
+        let section = |items: &[(&str, &str)]| {
+            let section = gio::Menu::new();
+            for (label, action) in items {
+                section.append(Some(label), Some(action));
+            }
+            section
+        };
         let menu = gio::Menu::new();
-        for (label, action) in [
-            ("Fit to Window", "win.fit"),
-            ("Actual Size", "win.actual-size"),
-            ("Thumbnails", "win.thumbnails"),
-            ("Details", "win.details"),
-            ("Full Screen", "win.fullscreen"),
-            ("Show in Files", "win.show-in-files"),
-            ("Copy", "win.copy"),
-        ] {
-            menu.append(Some(label), Some(action));
-        }
+        menu.append_section(
+            None,
+            &section(&[
+                ("Fit to Window", "win.fit"),
+                ("Actual Size", "win.actual-size"),
+                ("Full Screen", "win.fullscreen"),
+                ("Slideshow", "win.slideshow"),
+            ]),
+        );
+        menu.append_section(
+            None,
+            &section(&[("Thumbnails", "win.thumbnails"), ("Details", "win.details")]),
+        );
+        let sorting = gio::Menu::new();
+        sorting.append_section(
+            None,
+            &section(&[
+                ("Name", "win.sort::name"),
+                ("Date Changed", "win.sort::date"),
+                ("Size", "win.sort::size"),
+            ]),
+        );
+        sorting.append_section(None, &section(&[("Reverse Order", "win.descending")]));
+        menu.append_submenu(Some("Sort By"), &sorting);
+        menu.append_section(
+            None,
+            &section(&[
+                ("Copy", "win.copy"),
+                ("Rename…", "win.rename"),
+                ("Open With…", "win.open-with"),
+                ("Show in Files", "win.show-in-files"),
+            ]),
+        );
+        menu.append_section(None, &section(&[("Keyboard Shortcuts", "win.shortcuts")]));
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("open-menu-symbolic");
         menu_button.set_tooltip_text(Some("Menu"));
@@ -111,25 +155,37 @@ impl Viewer {
         split.set_sidebar_position(gtk::PackType::End);
         split.set_show_sidebar(false);
 
-        // The strip needs the viewer to act on clicks, which does not exist yet.
+        // Thumbnails need the viewer to act on clicks, which does not exist yet.
         let this: Rc<RefCell<std::rc::Weak<Viewer>>> = Rc::default();
-        let clicked = this.clone();
-        let strip = Strip::new(loader.clone(), move |index| {
-            let viewer = clicked.borrow().upgrade();
-            if let Some(viewer) = viewer {
-                viewer.go(index);
+        let act = |run: fn(&Rc<Viewer>, usize)| {
+            let this = this.clone();
+            move |index| {
+                let viewer = this.borrow().upgrade();
+                if let Some(viewer) = viewer {
+                    run(&viewer, index);
+                }
             }
-        });
+        };
+        let browser = Browser::new(
+            loader.clone(),
+            act(|v, index| v.go(index)),
+            act(|v, index| v.leave_grid(index)),
+        );
+        stack.add_named(&browser.grid, Some("grid"));
+        let settings = Settings::load();
+        browser.strip.set_visible(settings.thumbnails);
+        split.set_show_sidebar(settings.details);
 
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&split));
-        view.add_bottom_bar(&strip.widget);
+        view.add_bottom_bar(&browser.strip);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .default_width(1100)
-            .default_height(760)
+            .default_width(settings.width)
+            .default_height(settings.height)
+            .maximized(settings.maximized)
             .title("Periscope")
             .content(&view)
             .build();
@@ -146,7 +202,14 @@ impl Viewer {
             video,
             status,
             toasts,
-            strip,
+            browser,
+            settings: RefCell::new(settings),
+            folder: RefCell::default(),
+            rescan: RefCell::default(),
+            slideshow: RefCell::default(),
+            zoom: Cell::new(None),
+            video_muted: Cell::new(false),
+            video_loop: Cell::new(false),
             split,
             details,
             details_group: RefCell::default(),
@@ -163,18 +226,333 @@ impl Viewer {
         viewer.add_actions();
         viewer.add_input();
         viewer.show_empty();
+        let weak = Rc::downgrade(&viewer);
+        viewer.canvas.connect_zoom(move |percent| {
+            if let Some(v) = weak.upgrade() {
+                v.zoom.set(percent);
+                v.update_title();
+            }
+        });
+        let weak = Rc::downgrade(&viewer);
+        viewer.window.connect_close_request(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.save_settings();
+            }
+            glib::Propagation::Proceed
+        });
         viewer
     }
 
     pub fn open(self: &Rc<Self>, path: &Path) {
-        match Folder::open(path) {
+        self.stop_slideshow();
+        match self.list(path) {
             Ok(folder) => {
+                self.watch(path, &folder);
                 self.index.set(folder.index);
                 self.files.replace(folder.files);
-                self.strip.set_files(&self.files.borrow());
-                self.show();
+                self.browser.set_files(&self.files.borrow());
+                // A folder opens as a grid, a file as that picture.
+                if path.is_dir() && !self.files.borrow().is_empty() {
+                    self.show();
+                    self.enter_grid();
+                } else {
+                    self.show();
+                }
             }
             Err(e) => self.toast(&format!("Cannot open: {e}")),
+        }
+    }
+
+    fn list(&self, path: &Path) -> std::io::Result<Folder> {
+        let settings = self.settings.borrow();
+        Folder::open_sorted(path, settings.sort, settings.descending)
+    }
+
+    /// Follows files being added to and removed from the folder.
+    fn watch(self: &Rc<Self>, opened: &Path, folder: &Folder) {
+        let directory = if opened.is_dir() {
+            std::path::absolute(opened).ok()
+        } else {
+            folder
+                .files
+                .get(folder.index)
+                .and_then(|f| f.parent().map(Path::to_path_buf))
+        };
+        let watch = directory.and_then(|directory| {
+            let monitor = gio::File::for_path(&directory)
+                .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+                .ok()?;
+            let viewer = Rc::downgrade(self);
+            monitor.connect_changed(move |_, _, _, event| {
+                use gio::FileMonitorEvent as Event;
+                if matches!(
+                    event,
+                    Event::ChangesDoneHint
+                        | Event::Deleted
+                        | Event::MovedIn
+                        | Event::MovedOut
+                        | Event::Renamed
+                ) {
+                    if let Some(v) = viewer.upgrade() {
+                        v.rescan_soon();
+                    }
+                }
+            });
+            Some((directory, monitor))
+        });
+        self.folder.replace(watch);
+    }
+
+    fn rescan_soon(self: &Rc<Self>) {
+        if let Some(pending) = self.rescan.take() {
+            pending.remove();
+        }
+        let viewer = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(SETTLE, move || {
+            if let Some(v) = viewer.upgrade() {
+                v.rescan.take();
+                v.refresh(None);
+            }
+        });
+        self.rescan.replace(Some(id));
+    }
+
+    /// Lists the folder again, staying on `keep` or else the current file.
+    fn refresh(self: &Rc<Self>, keep: Option<PathBuf>) {
+        let Some(directory) = self.folder.borrow().as_ref().map(|(d, _)| d.clone()) else {
+            return;
+        };
+        let Ok(folder) = self.list(&directory) else {
+            return;
+        };
+        let before = self.current();
+        let wanted = keep.or_else(|| before.clone());
+        let found = wanted.and_then(|w| folder.files.iter().position(|f| *f == w));
+        // If the current file has gone, stay at its place in the order.
+        let index =
+            found.unwrap_or_else(|| self.index.get().min(folder.files.len().saturating_sub(1)));
+        let same_list = *self.files.borrow() == folder.files;
+        self.index.set(index);
+        self.files.replace(folder.files);
+        if !same_list {
+            self.browser.set_files(&self.files.borrow());
+        }
+        let in_grid = self.in_grid();
+        if self.current() != before {
+            self.show();
+            if in_grid {
+                self.enter_grid();
+            }
+        } else {
+            self.browser.select(index);
+            self.update_title();
+        }
+    }
+
+    fn save_settings(&self) {
+        let mut settings = self.settings.borrow_mut();
+        settings.maximized = self.window.is_maximized();
+        if !settings.maximized && !self.window.is_fullscreen() {
+            let (width, height) = self.window.default_size();
+            (settings.width, settings.height) = (width, height);
+        }
+        settings.details = self.split.shows_sidebar();
+        settings.save();
+    }
+
+    fn update_title(&self) {
+        let Some(path) = self.current() else {
+            return;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.title.set_title(&name);
+        let mut subtitle = format!("{} of {}", self.index.get() + 1, self.files.borrow().len());
+        if let Some(zoom) = self.zoom.get().filter(|_| self.on_picture()) {
+            subtitle.push_str(&format!(" · {zoom}%"));
+        }
+        self.title.set_subtitle(&subtitle);
+        self.window.set_title(Some(&format!("{name} — Periscope")));
+    }
+
+    fn on_picture(&self) -> bool {
+        self.stack.visible_child_name().as_deref() == Some("picture")
+    }
+
+    fn in_grid(&self) -> bool {
+        self.stack.visible_child_name().as_deref() == Some("grid")
+    }
+
+    fn enter_grid(&self) {
+        if self.files.borrow().is_empty() {
+            return;
+        }
+        self.stop_slideshow();
+        self.stop_video();
+        self.browser.strip.set_visible(false);
+        self.stack.set_visible_child_name("grid");
+        self.browser.enter_grid();
+    }
+
+    /// Returns from the grid to the file at `index`.
+    fn leave_grid(self: &Rc<Self>, index: usize) {
+        self.index
+            .set(index.min(self.files.borrow().len().saturating_sub(1)));
+        // The last picture viewed must not flash up while this one loads.
+        self.canvas.show_picture(None);
+        self.stack.set_visible_child_name("picture");
+        self.show();
+    }
+
+    fn toggle_grid(self: &Rc<Self>) {
+        if self.in_grid() {
+            self.leave_grid(self.browser.selected());
+        } else {
+            self.enter_grid();
+        }
+    }
+
+    fn stop_slideshow(&self) {
+        if let Some(timer) = self.slideshow.take() {
+            timer.remove();
+            self.window.set_fullscreened(false);
+        }
+    }
+
+    fn toggle_slideshow(self: &Rc<Self>) {
+        if self.slideshow.borrow().is_some() {
+            self.stop_slideshow();
+            return;
+        }
+        if self.files.borrow().len() < 2 {
+            return;
+        }
+        if self.in_grid() {
+            self.leave_grid(self.browser.selected());
+        }
+        self.window.set_fullscreened(true);
+        let viewer = Rc::downgrade(self);
+        let id = glib::timeout_add_local(SLIDE, move || {
+            let Some(v) = viewer.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // A video plays to its end before the show moves on.
+            let playing = v.video.media_stream().is_some_and(|s| s.is_playing());
+            if !playing {
+                v.step(1);
+            }
+            glib::ControlFlow::Continue
+        });
+        self.slideshow.replace(Some(id));
+    }
+
+    fn rename(self: &Rc<Self>) {
+        let Some(path) = self.current() else {
+            return;
+        };
+        // Only the name is edited: losing the extension by accident would
+        // leave a file that nothing recognises.
+        let text = |part: Option<&std::ffi::OsStr>| {
+            part.and_then(|p| p.to_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (name, extension) = (text(path.file_stem()), text(path.extension()));
+        let entry = gtk::Entry::new();
+        entry.set_text(&name);
+        entry.set_activates_default(true);
+        entry.set_hexpand(true);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&entry);
+        if !extension.is_empty() {
+            let suffix = gtk::Label::new(Some(&format!(".{extension}")));
+            suffix.add_css_class("dim-label");
+            row.append(&suffix);
+        }
+        let dialog = adw::AlertDialog::new(Some("Rename"), None);
+        dialog.set_extra_child(Some(&row));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("rename", "Rename");
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("rename"));
+        dialog.set_close_response("cancel");
+        dialog.set_focus(Some(&entry));
+        let viewer = Rc::downgrade(self);
+        dialog.connect_response(Some("rename"), move |_, _| {
+            let Some(v) = viewer.upgrade() else {
+                return;
+            };
+            let new = entry.text();
+            if new.is_empty() || new == name {
+                return;
+            }
+            if new.contains('/') {
+                v.toast("A name cannot contain /");
+                return;
+            }
+            let target = if extension.is_empty() {
+                path.with_file_name(&new)
+            } else {
+                path.with_file_name(format!("{new}.{extension}"))
+            };
+            // Never replace another file.
+            let moved = gio::File::for_path(&path).move_(
+                &gio::File::for_path(&target),
+                gio::FileCopyFlags::NONE,
+                gio::Cancellable::NONE,
+                None,
+            );
+            match moved {
+                Ok(()) => v.refresh(Some(target)),
+                Err(e) => v.toast(e.message()),
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn show_shortcuts(&self) {
+        let group = adw::PreferencesGroup::new();
+        for (keys, what) in [
+            ("← →", "Previous, next"),
+            ("Home, End", "First, last"),
+            ("G", "Grid of thumbnails"),
+            ("+ −, mouse wheel", "Zoom"),
+            ("0, 1", "Fit window, actual size"),
+            ("R, Shift+R", "Rotate"),
+            ("F", "Full screen"),
+            ("S, F5", "Slideshow"),
+            ("T, I", "Thumbnails, details"),
+            ("Space", "Play or pause, or next picture"),
+            ("Shift+← →", "Skip 5 seconds of video"),
+            ("M, L", "Mute, repeat video"),
+            ("F2", "Rename"),
+            ("Delete", "Move to Trash"),
+            ("Ctrl+O, Ctrl+C", "Open, copy"),
+        ] {
+            let row = adw::ActionRow::new();
+            row.set_title(what);
+            let label = gtk::Label::new(Some(keys));
+            label.add_css_class("dim-label");
+            row.add_suffix(&label);
+            group.add(&row);
+        }
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&page));
+        let dialog = adw::Dialog::builder()
+            .title("Keyboard Shortcuts")
+            .content_width(460)
+            .content_height(640)
+            .child(&view)
+            .build();
+        dialog.present(Some(&self.window));
+    }
+
+    fn seek(&self, seconds: i64) {
+        if let Some(stream) = self.video.media_stream() {
+            let to = (stream.timestamp() + seconds * 1_000_000).clamp(0, stream.duration().max(0));
+            stream.seek(to);
         }
     }
 
@@ -184,13 +562,16 @@ impl Viewer {
 
     fn go(self: &Rc<Self>, to: usize) {
         let len = self.files.borrow().len();
-        if len > 0 && to % len != self.index.get() {
+        if len > 0 && (to % len != self.index.get() || self.in_grid()) {
             self.index.set(to % len);
             self.show();
         }
     }
 
     fn step(self: &Rc<Self>, by: isize) {
+        if self.in_grid() {
+            return;
+        }
         self.direction.set(by.signum());
         let len = self.files.borrow().len() as isize;
         if len > 0 {
@@ -219,6 +600,10 @@ impl Viewer {
             "trash",
             "copy",
             "show-in-files",
+            "rename",
+            "open-with",
+            "grid",
+            "slideshow",
         ] {
             if let Some(a) = self.window.lookup_action(name) {
                 if let Some(a) = a.downcast_ref::<gio::SimpleAction>() {
@@ -249,6 +634,8 @@ impl Viewer {
         self.generation.set(generation);
         self.asked.set(Instant::now());
         self.stop_video();
+        let thumbnails = self.settings.borrow().thumbnails;
+        self.browser.strip.set_visible(thumbnails);
 
         let Some(path) = self.current() else {
             self.canvas.show_picture(None);
@@ -256,14 +643,9 @@ impl Viewer {
             self.show_empty();
             return;
         };
-        let count = self.files.borrow().len();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        self.title.set_title(&name);
-        self.title
-            .set_subtitle(&format!("{} of {count}", self.index.get() + 1));
-        self.window.set_title(Some(&format!("{name} — Periscope")));
+        self.update_title();
         self.set_actions_enabled(true);
-        self.strip.select(self.index.get());
+        self.browser.select(self.index.get());
         self.show_details();
         self.prefetch();
 
@@ -278,8 +660,11 @@ impl Viewer {
                     }
                 }
             });
+            media.set_muted(self.video_muted.get());
+            media.set_loop(self.video_loop.get());
             self.video.set_media_stream(Some(&media));
             self.stack.set_visible_child_name("video");
+            self.update_title();
             return;
         }
 
@@ -313,7 +698,10 @@ impl Viewer {
         let path = path.to_path_buf();
         glib::spawn_future_local(async move {
             let preview = gio::spawn_blocking(move || loader.preview(&path)).await;
-            if viewer.generation.get() != generation || viewer.sharp.get() == generation {
+            if viewer.generation.get() != generation
+                || viewer.sharp.get() == generation
+                || viewer.in_grid()
+            {
                 return;
             }
             if let Ok(Some(preview)) = preview {
@@ -373,7 +761,10 @@ impl Viewer {
     fn present(self: &Rc<Self>, picture: Arc<Image>, generation: u64) {
         self.sharp.set(generation);
         self.canvas.show_picture(Some(texture(&picture, 0)));
-        self.stack.set_visible_child_name("picture");
+        if !self.in_grid() {
+            self.stack.set_visible_child_name("picture");
+            self.update_title();
+        }
         self.note_timing("picture");
         if picture.frames.len() > 1 {
             self.animate(picture, 0, generation);
@@ -440,9 +831,13 @@ impl Viewer {
                 files.retain(|p| *p != path);
                 let last = files.len().saturating_sub(1);
                 drop(files);
-                self.strip.set_files(&self.files.borrow());
+                self.browser.set_files(&self.files.borrow());
                 self.index.set(self.index.get().min(last));
+                let in_grid = self.in_grid();
                 self.show();
+                if in_grid {
+                    self.enter_grid();
+                }
                 self.toast("Moved to Trash");
             }
             Err(e) => self.toast(e.message()),
@@ -487,8 +882,82 @@ impl Viewer {
         self.add_action("rotate-back", |v| v.canvas.rotate(false));
         self.add_action("trash", |v| v.trash());
         self.add_action("thumbnails", |v| {
-            v.strip.widget.set_visible(!v.strip.widget.is_visible())
+            let shown = !v.settings.borrow().thumbnails;
+            v.settings.borrow_mut().thumbnails = shown;
+            v.browser.strip.set_visible(shown && !v.in_grid());
         });
+        self.add_action("grid", |v| v.toggle_grid());
+        self.add_action("slideshow", |v| v.toggle_slideshow());
+        self.add_action("rename", |v| v.rename());
+        self.add_action("shortcuts", |v| v.show_shortcuts());
+        self.add_action("seek-back", |v| v.seek(-5));
+        self.add_action("seek", |v| v.seek(5));
+        self.add_action("mute", |v| {
+            v.video_muted.set(!v.video_muted.get());
+            if let Some(stream) = v.video.media_stream() {
+                stream.set_muted(v.video_muted.get());
+            }
+            v.toast(if v.video_muted.get() {
+                "Muted"
+            } else {
+                "Sound on"
+            });
+        });
+        self.add_action("loop", |v| {
+            v.video_loop.set(!v.video_loop.get());
+            if let Some(stream) = v.video.media_stream() {
+                stream.set_loop(v.video_loop.get());
+            }
+            v.toast(if v.video_loop.get() {
+                "Video repeats"
+            } else {
+                "Video plays once"
+            });
+        });
+        self.add_action("open-with", |v| {
+            if let Some(path) = v.current() {
+                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+                launcher.set_always_ask(true);
+                let viewer = Rc::downgrade(v);
+                launcher.launch(Some(&v.window), gio::Cancellable::NONE, move |result| {
+                    // Closing the chooser is not worth a message.
+                    if let (Err(e), Some(v)) = (result, viewer.upgrade()) {
+                        if !e.matches(gtk::DialogError::Dismissed) {
+                            v.toast(e.message());
+                        }
+                    }
+                });
+            }
+        });
+        let sort = gio::SimpleAction::new_stateful(
+            "sort",
+            Some(glib::VariantTy::STRING),
+            &sort_name(self.settings.borrow().sort).to_variant(),
+        );
+        let viewer = Rc::downgrade(self);
+        sort.connect_activate(move |action, value| {
+            if let (Some(v), Some(value)) = (viewer.upgrade(), value) {
+                action.set_state(value);
+                v.settings.borrow_mut().sort = sort_from_name(value.str().unwrap_or_default());
+                v.refresh(None);
+            }
+        });
+        self.window.add_action(&sort);
+        let descending = gio::SimpleAction::new_stateful(
+            "descending",
+            None,
+            &self.settings.borrow().descending.to_variant(),
+        );
+        let viewer = Rc::downgrade(self);
+        descending.connect_activate(move |action, _| {
+            if let Some(v) = viewer.upgrade() {
+                let reversed = !v.settings.borrow().descending;
+                action.set_state(&reversed.to_variant());
+                v.settings.borrow_mut().descending = reversed;
+                v.refresh(None);
+            }
+        });
+        self.window.add_action(&descending);
         self.add_action("details", |v| {
             v.split.set_show_sidebar(!v.split.shows_sidebar());
             v.show_details();
@@ -514,7 +983,32 @@ impl Viewer {
             let Some(v) = viewer.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            // Dialogs and the menu have their own keys.
+            if v.window.visible_dialog().is_some() {
+                return glib::Propagation::Proceed;
+            }
             let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            // In the grid the arrows, Enter and Space move about it.
+            if v.in_grid() {
+                let action = match key {
+                    Key::g | Key::Escape => "grid",
+                    Key::Delete => "trash",
+                    Key::F2 => "rename",
+                    Key::f | Key::F11 => "fullscreen",
+                    Key::question | Key::F1 => "shortcuts",
+                    Key::o if ctrl => "open",
+                    Key::q | Key::w if ctrl => {
+                        v.window.close();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => return glib::Propagation::Proceed,
+                };
+                // Act on the highlighted file, not the one last viewed.
+                v.index.set(v.browser.selected());
+                let _ = WidgetExt::activate_action(&v.window, &format!("win.{action}"), None);
+                return glib::Propagation::Stop;
+            }
             let action = match key {
                 Key::o if ctrl => "open",
                 Key::c if ctrl => "copy",
@@ -525,6 +1019,8 @@ impl Viewer {
                 _ if ctrl || modifiers.contains(gdk::ModifierType::ALT_MASK) => {
                     return glib::Propagation::Proceed
                 }
+                Key::Left if shift && v.video.media_stream().is_some() => "seek-back",
+                Key::Right if shift && v.video.media_stream().is_some() => "seek",
                 Key::Left | Key::Page_Up | Key::BackSpace => "previous",
                 Key::Right | Key::Page_Down => "next",
                 Key::space => match v.video.media_stream() {
@@ -546,6 +1042,13 @@ impl Viewer {
                 Key::Delete => "trash",
                 Key::t => "thumbnails",
                 Key::i => "details",
+                Key::g => "grid",
+                Key::s | Key::F5 => "slideshow",
+                Key::m => "mute",
+                Key::l => "loop",
+                Key::F2 => "rename",
+                Key::question | Key::F1 => "shortcuts",
+                Key::Escape if v.slideshow.borrow().is_some() => "slideshow",
                 Key::Escape if v.window.is_fullscreen() => "fullscreen",
                 _ => return glib::Propagation::Proceed,
             };

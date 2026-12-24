@@ -78,6 +78,11 @@ open macos/build/Periscope.app
 | R, Shift+R | Rotate |
 | F | Full screen |
 | Space | Play or pause; next picture |
+| G | Grid of thumbnails (Linux) |
+| S, F5 | Slideshow (Linux) |
+| F2 | Rename (Linux) |
+| M, L; Shift+← → | Video: mute, repeat; skip 5 seconds (Linux) |
+| ?, F1 | List of shortcuts (Linux) |
 | T | Show or hide thumbnails |
 | I | Show or hide details |
 | Delete (⌘⌫ on macOS) | Move to trash |
