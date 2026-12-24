@@ -105,8 +105,16 @@ impl Strip {
     pub fn select(&self, index: usize) {
         if (index as u32) < self.names.n_items() {
             self.selection.set_selected(index as u32);
-            self.list
-                .scroll_to(index as u32, gtk::ListScrollFlags::NONE, None);
+            // At launch the row has no size yet and would ignore the request,
+            // so ask again on each frame until it has one.
+            let selection = self.selection.clone();
+            self.list.add_tick_callback(move |list, _| {
+                if list.width() == 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                list.scroll_to(selection.selected(), gtk::ListScrollFlags::NONE, None);
+                glib::ControlFlow::Break
+            });
         }
     }
 }
