@@ -14,7 +14,7 @@ pub enum PixelOrder {
     Bgra,
 }
 
-const CACHE_BYTES: usize = 768 * 1024 * 1024;
+const CACHE_BYTES: usize = 640 * 1024 * 1024;
 const THUMBNAIL_BYTES: usize = 96 * 1024 * 1024;
 const WORKERS: usize = 2;
 /// Pictures being decoded at once for the screen. A second one lets the newest

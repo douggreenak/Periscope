@@ -4,7 +4,9 @@ import PackageDescription
 
 // The Rust core is built first; see build.sh.
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let core = root.appendingPathComponent("target/release/libperiscope_core.a").path
+let core =
+    ProcessInfo.processInfo.environment["PERISCOPE_CORE"]
+    ?? root.appendingPathComponent("target/release/libperiscope_core.a").path
 
 let package = Package(
     name: "Periscope",

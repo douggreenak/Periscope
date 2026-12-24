@@ -1,0 +1,82 @@
+; Installer for Windows. Compiled by the release workflow:
+;   iscc /DVersion=1.2.3 packaging\windows.iss
+[Setup]
+AppId={{6B0E0B6E-6C3B-4B8A-9C55-5B0F6E0E7A21}
+AppName=Periscope
+AppVersion={#Version}
+AppPublisher=Periscope
+AppPublisherURL=https://github.com/douggreenak/Periscope
+DefaultDirName={autopf}\Periscope
+DisableProgramGroupPage=yes
+; Installs for the current user, so no administrator is needed.
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+LicenseFile=..\LICENSE
+OutputDir=..\dist
+OutputBaseFilename=Periscope-{#Version}-windows-x64-setup
+SetupIconFile=..\windows\Periscope\Periscope.ico
+UninstallDisplayIcon={app}\Periscope.exe
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+ChangesAssociations=yes
+
+[Files]
+Source: "..\windows\build\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Periscope"; Filename: "{app}\Periscope.exe"
+Name: "{autodesktop}\Periscope"; Filename: "{app}\Periscope.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+; Offers Periscope under "Open with" and in Default apps. It does not take over
+; any file type by itself.
+[Registry]
+Root: HKA; Subkey: "Software\Classes\Periscope.Media"; ValueType: string; ValueData: "Picture or video"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Periscope.Media\DefaultIcon"; ValueType: string; ValueData: "{app}\Periscope.exe,0"
+Root: HKA; Subkey: "Software\Classes\Periscope.Media\shell\open\command"; ValueType: string; ValueData: """{app}\Periscope.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Periscope"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Fast photo and video viewer"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Periscope"; ValueData: "Software\Periscope\Capabilities"; Flags: uninsdeletevalue
+#define FileType(str Ext) \
+  'Root: HKA; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "Periscope.Media"; ValueData: ""; Flags: uninsdeletevalue' + NewLine + \
+  'Root: HKA; Subkey: "Software\Periscope\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "Periscope.Media"'
+#emit FileType("jpg")
+#emit FileType("jpeg")
+#emit FileType("png")
+#emit FileType("gif")
+#emit FileType("bmp")
+#emit FileType("webp")
+#emit FileType("tif")
+#emit FileType("tiff")
+#emit FileType("svg")
+#emit FileType("ico")
+#emit FileType("heic")
+#emit FileType("heif")
+#emit FileType("avif")
+#emit FileType("jxl")
+#emit FileType("psd")
+#emit FileType("psb")
+#emit FileType("cr2")
+#emit FileType("cr3")
+#emit FileType("nef")
+#emit FileType("arw")
+#emit FileType("dng")
+#emit FileType("raf")
+#emit FileType("orf")
+#emit FileType("rw2")
+#emit FileType("pef")
+#emit FileType("3fr")
+#emit FileType("mp4")
+#emit FileType("mov")
+#emit FileType("m4v")
+#emit FileType("mkv")
+#emit FileType("webm")
+#emit FileType("avi")
+
+[Run]
+Filename: "{app}\Periscope.exe"; Description: "Open Periscope"; Flags: nowait postinstall skipifsilent

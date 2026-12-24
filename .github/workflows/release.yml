@@ -1,0 +1,95 @@
+name: Release
+
+# Push a tag like v1.2.3 to build the packages and publish them.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb
+      - run: cargo test --release --locked -p periscope-core
+      - run: ./packaging/linux.sh "${GITHUB_REF_NAME#v}"
+      - name: Install the package and check that it starts
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          test "$(periscope --version)" = "Periscope ${GITHUB_REF_NAME#v}"
+          timeout 10 xvfb-run -a periscope macos/icon.png || test $? = 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo test --release --locked -p periscope-core
+      - name: Build a universal app and disk image
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          UNIVERSAL=1 VERSION="$version" ./macos/build.sh
+          mkdir -p dist image
+          cp -R macos/build/Periscope.app image/
+          ln -s /Applications image/Applications
+          hdiutil create -volname Periscope -srcfolder image -ov -format UDZO \
+            "dist/Periscope-$version-macos-universal.dmg"
+          lipo -info image/Periscope.app/Contents/MacOS/Periscope
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: cargo test --release --locked -p periscope-core
+      - name: Build, installer and zip
+        shell: pwsh
+        run: |
+          $version = "$env:GITHUB_REF_NAME".Substring(1)
+          ./windows/build.ps1 -Version $version
+          python packaging/notices.py windows/build/THIRD-PARTY-NOTICES.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item LICENSE windows/build/LICENSE.txt
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path windows/build/* -DestinationPath "dist/Periscope-$version-windows-x64.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$version" packaging\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  publish:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Periscope ${GITHUB_REF_NAME#v}" \
+            --notes-file packaging/release-notes.md

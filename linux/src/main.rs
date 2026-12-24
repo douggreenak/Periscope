@@ -14,6 +14,13 @@ mod window;
 const APP_ID: &str = "io.github.douggreenak.Periscope";
 
 fn main() -> glib::ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {
+        println!(
+            "Periscope {}",
+            option_env!("PERISCOPE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
+        return glib::ExitCode::SUCCESS;
+    }
     let started = Instant::now();
     // Start decoding the requested file while the window is still being built.
     let loader = Arc::new(Loader::new(PixelOrder::Rgba));
