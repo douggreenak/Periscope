@@ -148,7 +148,8 @@ so no milestone is complete yet.
 
 ### M6: Windows
 - [x] WinUI 3 front end
-- [ ] File associations (the installer registers them; untested), shell integration
+- [x] File associations, registered by the installer
+- [ ] Shell integration
 - [ ] Signed installer (needs a code-signing certificate)
 
 **Exit:** matches the Linux feature set.

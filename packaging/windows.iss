@@ -39,6 +39,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Root: HKA; Subkey: "Software\Classes\Periscope.Media"; ValueType: string; ValueData: "Picture or video"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Periscope.Media\DefaultIcon"; ValueType: string; ValueData: "{app}\Periscope.exe,0"
 Root: HKA; Subkey: "Software\Classes\Periscope.Media\shell\open\command"; ValueType: string; ValueData: """{app}\Periscope.exe"" ""%1"""
+; Removed last on uninstall, once the key under it has gone.
+Root: HKA; Subkey: "Software\Periscope"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Periscope"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Fast photo and video viewer"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Periscope"; ValueData: "Software\Periscope\Capabilities"; Flags: uninsdeletevalue
