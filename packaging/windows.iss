@@ -36,13 +36,13 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 ; Offers Periscope under "Open with" and in Default apps. It does not take over
 ; any file type by itself.
 [Registry]
-Root: HKA; Subkey: "Software\Classes\Periscope.Media"; ValueType: string; ValueData: "Picture or video"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Periscope.Media"; ValueType: string; ValueData: "Periscope file"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Periscope.Media\DefaultIcon"; ValueType: string; ValueData: "{app}\Periscope.exe,0"
 Root: HKA; Subkey: "Software\Classes\Periscope.Media\shell\open\command"; ValueType: string; ValueData: """{app}\Periscope.exe"" ""%1"""
 ; Removed last on uninstall, once the key under it has gone.
 Root: HKA; Subkey: "Software\Periscope"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Periscope"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Fast photo and video viewer"
+Root: HKA; Subkey: "Software\Periscope\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Fast viewer for every kind of file"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Periscope"; ValueData: "Software\Periscope\Capabilities"; Flags: uninsdeletevalue
 #define FileType(str Ext) \
   'Root: HKA; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "Periscope.Media"; ValueData: ""; Flags: uninsdeletevalue' + NewLine + \
@@ -79,6 +79,47 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 #emit FileType("mkv")
 #emit FileType("webm")
 #emit FileType("avi")
+#emit FileType("mpg")
+#emit FileType("mpeg")
+#emit FileType("wmv")
+#emit FileType("3gp")
+#emit FileType("ogv")
+#emit FileType("mp3")
+#emit FileType("m4a")
+#emit FileType("aac")
+#emit FileType("flac")
+#emit FileType("wav")
+#emit FileType("ogg")
+#emit FileType("opus")
+#emit FileType("wma")
+#emit FileType("aif")
+#emit FileType("aiff")
+#emit FileType("stl")
+#emit FileType("obj")
+#emit FileType("3mf")
+#emit FileType("f3d")
+#emit FileType("f3z")
+#emit FileType("pdf")
+#emit FileType("ttf")
+#emit FileType("otf")
+#emit FileType("ttc")
+#emit FileType("txt")
+#emit FileType("md")
+#emit FileType("log")
+#emit FileType("csv")
+#emit FileType("json")
+#emit FileType("xml")
+#emit FileType("yaml")
+#emit FileType("yml")
+#emit FileType("toml")
+#emit FileType("ini")
+#emit FileType("zip")
+#emit FileType("tar")
+#emit FileType("tgz")
+#emit FileType("docx")
+#emit FileType("xlsx")
+#emit FileType("pptx")
+#emit FileType("odt")
 
 [Run]
 Filename: "{app}\Periscope.exe"; Description: "Open Periscope"; Flags: nowait postinstall skipifsilent

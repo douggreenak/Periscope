@@ -111,13 +111,20 @@ fn main() {
         let path = work.join(format!("current.{ext}"));
         std::fs::write(&path, &data).unwrap();
         rounds += 1;
-        for (what, run) in [("decode", 0), ("thumbnail", 1), ("quick", 2), ("info", 3)] {
+        for (what, run) in [
+            ("decode", 0),
+            ("thumbnail", 1),
+            ("quick", 2),
+            ("info", 3),
+            ("text", 4),
+        ] {
             let t = Instant::now();
             let result = std::panic::catch_unwind(|| match run {
                 0 => drop(periscope_core::decode(&path)),
                 1 => drop(periscope_core::thumbnail(&path, 192)),
                 2 => drop(periscope_core::quick_picture(&path)),
-                _ => drop(periscope_core::info(&path)),
+                3 => drop(periscope_core::info(&path)),
+                _ => drop(periscope_core::text(&path)),
             });
             if t.elapsed().as_secs_f32() > 3.0 {
                 slow += 1;

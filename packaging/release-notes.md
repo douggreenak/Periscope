@@ -1,4 +1,12 @@
-A fast photo and video viewer with a native interface on each system.
+A fast viewer for every kind of file, with a native interface on each system.
+
+## New in 0.4
+
+- **Opens any file**: 3D models (STL, OBJ, 3MF), Fusion previews (F3D), PDF, fonts, audio,
+  text and code, office documents, archive listings, and a hex view for the rest.
+- **Folders** are listed and can be opened. **Photos and Videos Only** hides everything else.
+- **Full screen** button. The thumbnail row hides until the pointer nears the bottom, and the
+  arrow keys keep working.
 
 ## Which file
 
@@ -13,8 +21,8 @@ A fast photo and video viewer with a native interface on each system.
 
 ## Updating
 
-From this version on, Periscope offers new releases itself and installs them when
-you choose **Update**. Coming from 0.2.0 or earlier, download this one by hand.
+Periscope 0.3.0 and later offers this release itself and installs it when you choose
+**Update**. Coming from 0.2.0 or earlier, download it by hand.
 
 ## These builds are not signed
 

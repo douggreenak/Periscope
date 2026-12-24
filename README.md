@@ -1,6 +1,8 @@
 # Periscope
 
-A very fast photo and video viewer with a native interface on Linux, macOS and Windows.
+A very fast viewer for every kind of file, with a native interface on Linux, macOS and
+Windows. Pictures and video come first; 3D models, documents, text, archives and, failing all
+else, the bytes follow.
 
 **Status:** early. Builds for all three systems are on the
 [releases page](https://github.com/douggreenak/Periscope/releases); they are not signed yet.
@@ -10,6 +12,9 @@ Periscope is a viewer and deliberately edits nothing. It can hand the current fi
 app with *Open With*.
 
 - Opens a file and moves through its folder, or opens a folder as a grid of thumbnails.
+- Lists every file and folder. **Photos and Videos Only** in the menu goes back to just those.
+- In full screen the thumbnail row hides until the pointer nears the bottom; the arrow keys
+  keep working.
 - Reads ahead, and shows a camera's own preview while the full picture decodes.
 - Follows the folder as files are added, removed, renamed or written again, so a new export
   appears without reopening.
@@ -22,6 +27,8 @@ app with *Open With*.
 |---|---|---|
 | ![Grid on Linux](docs/screenshots/linux-grid.jpg) | ![Grid on macOS](docs/screenshots/macos-grid.jpg) | ![Grid on Windows](docs/screenshots/windows-grid.jpg) |
 | ![Photo on Linux](docs/screenshots/linux-view.jpg) | ![Photo on macOS](docs/screenshots/macos-view.jpg) | ![Photo on Windows](docs/screenshots/windows-view.jpg) |
+
+![A 3D model on Linux](docs/screenshots/linux-model.jpg)
 
 <sub>Sample photos are public-domain RAW files from [raw.pixls.us](https://raw.pixls.us).</sub>
 
@@ -46,6 +53,24 @@ shared Rust core (`core/`).
 | MP4 | yes | yes | yes |
 | MKV, WebM | yes | **no** | yes |
 
+And everything else:
+
+| Files | What you see |
+|---|---|
+| STL, OBJ, 3MF | The model, shaded in one colour. Drag to turn, scroll to zoom |
+| F3D, F3Z (Fusion) | The preview picture Fusion stored in the file, not the model |
+| PDF | Its pages |
+| TTF, OTF, TTC | A sample of the font |
+| Audio | A player |
+| Text and code | The text, up to the first 1 MB |
+| DOCX, ODT, XLSX, PPTX | The words, without layout |
+| ZIP, TAR, TAR.GZ | A list of what is inside |
+| Folders | A way in |
+| Anything else | Its first 32 KB, as text or a hex dump |
+
+STEP and IGES models show as text, and 7z and RAR archives are not listed. Camera sidecar files
+(XMP, THM, AAE, DOP, PP3) beside a photo of the same name are left out of the list.
+
 "Yes" for Linux depends on the system's image loaders and GStreamer plugins.
 
 RAW was checked against one public-domain sample from [raw.pixls.us](https://raw.pixls.us)
@@ -59,7 +84,8 @@ the development machine) and plainer than the camera's own rendering.
 
 A file that cannot be read shows a message. Headers claiming impossible sizes are refused
 before any memory is set aside, and the decoders are exercised with randomly damaged files
-(`core/examples/fuzz.rs`).
+(`core/examples/fuzz.rs`). Very large files are cut short: models over 10 million triangles are
+not drawn.
 
 ## Thumbnail cache
 
@@ -123,6 +149,9 @@ open macos/build/Periscope.app
 | ← → | Previous, next |
 | Home, End | First, last |
 | + −, mouse wheel | Zoom |
+| Drag | Turn a 3D model; move around a zoomed picture |
+| Enter | Open the highlighted folder |
+| Alt+↑ (⌘↑ on macOS) | Go up to the enclosing folder |
 | 0, 1 | Fit window, actual size |
 | R, Shift+R | Rotate |
 | F | Full screen |

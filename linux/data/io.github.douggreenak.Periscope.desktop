@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Periscope
-Comment=View photos and videos
+Comment=Open photos, videos, 3D models, documents and more
 Exec=periscope %F
 Icon=io.github.douggreenak.Periscope
 Categories=Graphics;Viewer;GTK;
-MimeType=image/jpeg;image/png;image/gif;image/bmp;image/webp;image/tiff;image/svg+xml;image/heic;image/heif;image/avif;image/jxl;image/x-icon;image/x-tga;image/x-exr;image/vnd.radiance;image/x-portable-pixmap;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;image/x-sony-arw;image/x-adobe-dng;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;video/mp4;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;video/mpeg;video/ogg;video/x-ms-wmv;video/x-flv;video/3gpp;video/mp2t;
+MimeType=image/jpeg;image/png;image/gif;image/bmp;image/webp;image/tiff;image/svg+xml;image/heic;image/heif;image/avif;image/jxl;image/x-icon;image/x-tga;image/x-exr;image/vnd.radiance;image/x-portable-pixmap;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;image/x-sony-arw;image/x-adobe-dng;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;video/mp4;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;video/mpeg;video/ogg;video/x-ms-wmv;video/x-flv;video/3gpp;video/mp2t;audio/mpeg;audio/mp4;audio/aac;audio/flac;audio/ogg;audio/x-wav;audio/x-aiff;model/stl;model/obj;model/3mf;application/sla;application/vnd.ms-3mfdocument;application/pdf;font/ttf;font/otf;font/collection;text/plain;text/markdown;application/zip;application/x-tar;application/x-compressed-tar;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.oasis.opendocument.text;application/octet-stream;
 Terminal=false
 StartupNotify=true

@@ -30,6 +30,8 @@ Steps, in order. Each is a GitHub issue in the "0.4: file handler" milestone:
 9. Folders: open them, and go back up
 10. File associations, documentation and the 0.4.0 release
 
+All ten are built.
+
 Not in 0.4: copy, move and new folder; STEP and IGES geometry; colours and textures on
 models; listing inside 7z and RAR.
 
