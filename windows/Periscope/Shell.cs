@@ -17,6 +17,26 @@ internal static class Shell
         public string? Title;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct OpenAs
+    {
+        public string File;
+        public string? Class;
+        public int Flags;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHOpenWithDialog(IntPtr window, ref OpenAs info);
+
+    /// <summary>Asks which app to open the file with, such as an editor.</summary>
+    public static void OpenWith(IntPtr window, string path)
+    {
+        // Run the chosen app now.
+        const int Execute = 4;
+        var info = new OpenAs { File = path, Flags = Execute };
+        SHOpenWithDialog(window, ref info);
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHFileOperationW(ref FileOperation operation);
 

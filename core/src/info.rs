@@ -43,6 +43,14 @@ pub(crate) fn exif_blocks(data: &[u8]) -> Vec<Exif> {
         .collect()
 }
 
+/// Goes by the contents, as a file may carry the wrong extension. Only for
+/// names the decoder knows: a RAW file would report its thumbnail's size.
+fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    image::ImageFormat::from_path(path).ok()?;
+    let reader = image::ImageReader::open(path).ok()?;
+    reader.with_guessed_format().ok()?.into_dimensions().ok()
+}
+
 /// Label and value pairs, ready to show.
 pub fn info(path: &Path) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
@@ -53,7 +61,7 @@ pub fn info(path: &Path) -> Vec<(&'static str, String)> {
         rows.push(("Size", readable_size(meta.len())));
     }
     if !crate::preview::is_raw(path) {
-        if let Ok((w, h)) = image::image_dimensions(path) {
+        if let Some((w, h)) = dimensions(path) {
             let megapixels = w as f64 * h as f64 / 1e6;
             rows.push(("Dimensions", format!("{w} × {h} ({megapixels:.1} MP)")));
         }

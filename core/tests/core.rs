@@ -418,3 +418,18 @@ fn folders_sort_by_date_and_size() {
     assert_eq!(names(Sort::Size, false), "bca");
     assert_eq!(names(Sort::Size, true), "acb");
 }
+
+#[test]
+fn details_of_a_misnamed_picture_include_its_size() {
+    let dir = std::env::temp_dir().join(format!("periscope-misnamed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("really-a-png.jpg");
+    image::RgbImage::new(30, 20)
+        .save_with_format(&path, image::ImageFormat::Png)
+        .unwrap();
+    let rows = periscope_core::info(&path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(rows
+        .iter()
+        .any(|(k, v)| *k == "Dimensions" && v.starts_with("30 × 20")));
+}

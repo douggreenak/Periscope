@@ -1,0 +1,42 @@
+using System.Text.Json;
+
+namespace Periscope;
+
+/// <summary>What is remembered between runs.</summary>
+public sealed class Settings
+{
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public bool Maximized { get; set; }
+    public bool Thumbnails { get; set; } = true;
+    public bool Details { get; set; }
+    public SortOrder Sort { get; set; }
+    public bool Descending { get; set; }
+
+    private static string File => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Periscope", "settings.json");
+
+    public static Settings Load()
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<Settings>(System.IO.File.ReadAllText(File)) ?? new();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new();
+        }
+    }
+
+    /// <summary>Losing the settings only costs a window size, so errors are ignored.</summary>
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(File)!);
+            System.IO.File.WriteAllText(File, JsonSerializer.Serialize(this));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}

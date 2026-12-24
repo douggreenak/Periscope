@@ -7,6 +7,9 @@ namespace Periscope;
 
 public enum Kind { Other = 0, Image = 1, Video = 2 }
 
+/// <summary>What a folder's files are ordered by; the values match the core's.</summary>
+public enum SortOrder { Name = 0, Date = 1, Size = 2 }
+
 /// <summary>Pixels are premultiplied BGRA, ready for a WriteableBitmap.</summary>
 public sealed record Frame(byte[] Pixels, int DelayMs);
 
@@ -18,7 +21,7 @@ internal static unsafe class Native
     private const string Dll = "periscope_core";
     private const UnmanagedType Utf8 = UnmanagedType.LPUTF8Str;
 
-    [DllImport(Dll)] public static extern IntPtr ps_folder_open([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern IntPtr ps_folder_open_sorted([MarshalAs(Utf8)] string path, int sort, int descending);
     [DllImport(Dll)] public static extern nuint ps_folder_count(IntPtr folder);
     [DllImport(Dll)] public static extern nuint ps_folder_index(IntPtr folder);
     [DllImport(Dll)] public static extern IntPtr ps_folder_path(IntPtr folder, nuint i);
@@ -57,9 +60,9 @@ internal static unsafe class Native
 
     public static Kind KindOf(string path) => (Kind)ps_kind(path);
 
-    public static (List<string> Files, int Index)? OpenFolder(string path)
+    public static (List<string> Files, int Index)? OpenFolder(string path, SortOrder sort, bool descending)
     {
-        var folder = ps_folder_open(path);
+        var folder = ps_folder_open_sorted(path, (int)sort, descending ? 1 : 0);
         if (folder == IntPtr.Zero) return null;
         try
         {

@@ -138,7 +138,8 @@ fn unpack_bits(mut packed: &[u8], length: usize, out: &mut Vec<u8>) -> Option<()
             -128 => packed = rest,
             n => {
                 let (&byte, rest) = rest.split_first()?;
-                out.resize(out.len() + 1 - n as isize as usize, byte);
+                // A run of 1 - n copies.
+                out.resize(out.len() + (1 - n as isize) as usize, byte);
                 packed = rest;
             }
         }

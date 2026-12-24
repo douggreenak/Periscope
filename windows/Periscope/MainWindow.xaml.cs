@@ -4,6 +4,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -36,8 +37,16 @@ public sealed partial class MainWindow : Window
     private bool isPreview;
     /// <summary>Which change of picture the full version has arrived for.</summary>
     private int sharp;
-    private readonly SemaphoreSlim thumbnailSlots = new(2);
-    private readonly Dictionary<string, ImageSource> thumbnails = new();
+    private readonly SemaphoreSlim thumbnailSlots = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 6));
+    /// <summary>Each with the state of the file it was made from.</summary>
+    private readonly Dictionary<string, (ImageSource Image, string Stamp)> thumbnails = new();
+    private readonly Settings settings = Settings.Load();
+    private readonly DispatcherTimer slideshow = new() { Interval = TimeSpan.FromSeconds(4) };
+    /// <summary>Changes to a folder come in bursts; this waits for them to settle.</summary>
+    private readonly DispatcherTimer rescan = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private FileSystemWatcher? watcher;
+    private string? directory;
+    private string shownStamp = "";
     private int turns;
     private Windows.Foundation.Point? dragFrom;
 
@@ -56,7 +65,19 @@ public sealed partial class MainWindow : Window
                 ShowMessage("Windows cannot play this video. A codec may be missing.");
         });
         timer.Tick += (_, _) => NextFrame();
+        slideshow.Tick += (_, _) =>
+        {
+            // A video plays to its end before the show moves on.
+            var playing = player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+            if (Player.Visibility != Visibility.Visible || !playing) Go(index + 1);
+        };
+        rescan.Tick += (_, _) =>
+        {
+            rescan.Stop();
+            Refresh();
+        };
         Wire();
+        RestoreWindow();
         ShowMessage("Press Ctrl+O, or drop a picture, video or folder here.");
         Root.Loaded += (_, _) =>
         {
@@ -69,20 +90,77 @@ public sealed partial class MainWindow : Window
 
     private string? CurrentFile => index >= 0 && index < files.Count ? files[index] : null;
 
+    private bool InGrid => Tiles.Visibility == Visibility.Visible;
+
+    private bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+
+    private void RestoreWindow()
+    {
+        if (settings.Width >= 360 && settings.Height >= 240)
+            AppWindow.Resize(new Windows.Graphics.SizeInt32(settings.Width, settings.Height));
+        if (settings.Maximized && AppWindow.Presenter is OverlappedPresenter presenter)
+            presenter.Maximize();
+        SortName.IsChecked = settings.Sort == SortOrder.Name;
+        SortDate.IsChecked = settings.Sort == SortOrder.Date;
+        SortSize.IsChecked = settings.Sort == SortOrder.Size;
+        SortReverse.IsChecked = settings.Descending;
+        ApplyLayout();
+        AppWindow.Closing += (_, _) => SaveSettings();
+    }
+
+    private void SaveSettings()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            settings.Maximized = presenter.State == OverlappedPresenterState.Maximized;
+            if (presenter.State == OverlappedPresenterState.Restored)
+                (settings.Width, settings.Height) = (AppWindow.Size.Width, AppWindow.Size.Height);
+        }
+        settings.Save();
+    }
+
+    /// <summary>Shows the panels that suit what is on screen.</summary>
+    private void ApplyLayout()
+    {
+        var full = IsFullScreen;
+        TitleBar.Visibility = Bar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        Strip.Visibility = settings.Thumbnails && !full && !InGrid ? Visibility.Visible : Visibility.Collapsed;
+        var details = settings.Details && !slideshow.IsEnabled && !InGrid;
+        Details.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
+        // The panel sits beside the picture, not over it.
+        Stage.Margin = new Thickness(0, 0, details ? Details.Width : 0, 0);
+    }
+
     private void Wire()
     {
         OpenButton.Click += (_, _) => ChooseFile();
         PreviousButton.Click += (_, _) => Go(index - 1);
         NextButton.Click += (_, _) => Go(index + 1);
+        GridButton.Click += (_, _) => ToggleGrid();
+        SlideshowButton.Click += (_, _) => ToggleSlideshow();
+        RenameButton.Click += (_, _) => Rename();
+        OpenWithButton.Click += (_, _) => OpenWith();
+        HelpButton.Click += (_, _) => ShowShortcuts();
+        SortName.Click += (_, _) => SortBy(SortOrder.Name);
+        SortDate.Click += (_, _) => SortBy(SortOrder.Date);
+        SortSize.Click += (_, _) => SortBy(SortOrder.Size);
+        SortReverse.Click += (_, _) =>
+        {
+            settings.Descending = SortReverse.IsChecked;
+            Refresh();
+        };
+        Tiles.DoubleTapped += (_, e) =>
+        {
+            // Only on a picture, not on the space around them.
+            if ((e.OriginalSource as FrameworkElement)?.DataContext is string)
+                LeaveGrid(Tiles.SelectedIndex);
+        };
+        Tiles.ContainerContentChanging += (_, e) => FillThumbnail(e);
+        Scroller.ViewChanged += (_, _) => UpdateTitle();
         StripButton.Click += (_, _) => ToggleStrip();
         DetailsButton.Click += (_, _) => ToggleDetails();
         Strip.ItemClick += (_, e) => Go(files.IndexOf((string)e.ClickedItem));
-        Strip.ContainerContentChanging += (sender, e) =>
-        {
-            if (e.InRecycleQueue) return;
-            var image = (Image)((Grid)e.ItemContainer.ContentTemplateRoot).Children[1];
-            _ = LoadThumbnail(image, (string)e.Item);
-        };
+        Strip.ContainerContentChanging += (_, e) => FillThumbnail(e);
         RotateButton.Click += (_, _) => Rotate(1);
         DeleteButton.Click += (_, _) => Trash();
         FitButton.Click += (_, _) => Fit();
@@ -140,16 +218,50 @@ public sealed partial class MainWindow : Window
 
     private void OnKey(object sender, KeyRoutedEventArgs e)
     {
+        // A dialog's keys pass through here too: typing in one is not a command.
+        if (asking) return;
         var handled = true;
-        if (Down(VirtualKey.Control))
+        var video = Player.Visibility == Visibility.Visible;
+        if (InGrid && !Down(VirtualKey.Control))
+        {
+            // Arrows move about the grid; act on the highlighted file.
+            if (Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
+            switch (e.Key)
+            {
+                case VirtualKey.Enter: LeaveGrid(Tiles.SelectedIndex); break;
+                case VirtualKey.G or VirtualKey.Escape: ToggleGrid(); break;
+                case VirtualKey.Delete: Trash(); break;
+                case VirtualKey.F2: Rename(); break;
+                case VirtualKey.F or VirtualKey.F11: ToggleFullScreen(); break;
+                case VirtualKey.F1: ShowShortcuts(); break;
+                default: handled = false; break;
+            }
+        }
+        else if (Down(VirtualKey.Control))
         {
             if (e.Key == VirtualKey.O) ChooseFile();
             else if (e.Key == VirtualKey.C) Copy();
-            else if (e.Key == VirtualKey.W) Close();
+            else if (e.Key == VirtualKey.W)
+            {
+                // Closing from code does not raise the event that saves.
+                SaveSettings();
+                Close();
+            }
             else handled = false;
         }
         else switch (e.Key)
         {
+            case VirtualKey.Left when video && Down(VirtualKey.Shift): Seek(-5); break;
+            case VirtualKey.Right when video && Down(VirtualKey.Shift): Seek(5); break;
+            case VirtualKey.G: ToggleGrid(); break;
+            case VirtualKey.S or VirtualKey.F5: ToggleSlideshow(); break;
+            case VirtualKey.M: player.IsMuted = !player.IsMuted; break;
+            case VirtualKey.L: player.IsLoopingEnabled = !player.IsLoopingEnabled; break;
+            case VirtualKey.F2: Rename(); break;
+            case VirtualKey.F1: ShowShortcuts(); break;
+            // The key with ? and / on it.
+            case (VirtualKey)191 when Down(VirtualKey.Shift): ShowShortcuts(); break;
+            case VirtualKey.Escape when slideshow.IsEnabled: ToggleSlideshow(); break;
             case VirtualKey.Left or VirtualKey.PageUp or VirtualKey.Back: Go(index - 1); break;
             case VirtualKey.Right or VirtualKey.PageDown: Go(index + 1); break;
             case VirtualKey.Home: Go(0); break;
@@ -168,7 +280,7 @@ public sealed partial class MainWindow : Window
             case VirtualKey.Number1 or VirtualKey.NumberPad1: ActualSize(); break;
             case VirtualKey.R: Rotate(Down(VirtualKey.Shift) ? 3 : 1); break;
             case VirtualKey.F or VirtualKey.F11: ToggleFullScreen(); break;
-            case VirtualKey.Escape when AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen:
+            case VirtualKey.Escape when IsFullScreen:
                 ToggleFullScreen(); break;
             case VirtualKey.Delete: Trash(); break;
             case VirtualKey.T: ToggleStrip(); break;
@@ -180,7 +292,8 @@ public sealed partial class MainWindow : Window
 
     private void Open(string path)
     {
-        if (Native.OpenFolder(path) is not { } folder)
+        StopSlideshow();
+        if (Native.OpenFolder(path, settings.Sort, settings.Descending) is not { } folder)
         {
             ShowMessage($"Cannot open {Path.GetFileName(path)}.");
             return;
@@ -188,13 +301,299 @@ public sealed partial class MainWindow : Window
         files.Clear();
         files.AddRange(folder.Files);
         index = folder.Index;
-        Strip.ItemsSource = files.ToList();
+        var isFolder = Directory.Exists(path);
+        Watch(isFolder ? Path.GetFullPath(path) : Path.GetDirectoryName(CurrentFile ?? path));
+        SetFiles();
         Show();
+        // A folder opens as a grid, a file as that picture.
+        if (isFolder && files.Count > 0) EnterGrid();
+    }
+
+    private void SetFiles()
+    {
+        Strip.ItemsSource = files.ToList();
+        Tiles.ItemsSource = files.ToList();
+    }
+
+    /// <summary>Follows files being added, removed and written to.</summary>
+    private void Watch(string? folder)
+    {
+        watcher?.Dispose();
+        watcher = null;
+        directory = folder;
+        if (folder == null) return;
+        try
+        {
+            watcher = new FileSystemWatcher(folder)
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+            };
+        }
+        catch (Exception e) when (e is ArgumentException or IOException)
+        {
+            return;
+        }
+        void Changed(object sender, object e) => DispatcherQueue.TryEnqueue(() =>
+        {
+            rescan.Stop();
+            rescan.Start();
+        });
+        watcher.Created += Changed;
+        watcher.Deleted += Changed;
+        watcher.Changed += Changed;
+        watcher.Renamed += Changed;
+        watcher.EnableRaisingEvents = true;
+    }
+
+    /// <summary>Changes when a file is written to, so copies of its contents go stale.</summary>
+    private static string Stamp(string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists ? $"{info.LastWriteTimeUtc.Ticks} {info.Length}" : "";
+    }
+
+    /// <summary>Lists the folder again, staying on <paramref name="keep"/> or else the current file.</summary>
+    private void Refresh(string? keep = null)
+    {
+        if (directory == null ||
+            Native.OpenFolder(directory, settings.Sort, settings.Descending) is not { } folder)
+            return;
+        var before = CurrentFile;
+        var wanted = keep ?? before;
+        var found = folder.Files.FindIndex(f => string.Equals(f, wanted, StringComparison.OrdinalIgnoreCase));
+        var changed = !files.SequenceEqual(folder.Files);
+        files.Clear();
+        files.AddRange(folder.Files);
+        // If the current file has gone, stay at its place in the order.
+        index = found >= 0 ? found : Math.Clamp(index, 0, Math.Max(files.Count - 1, 0));
+        if (changed) SetFiles();
+        else
+        {
+            Redraw(Strip);
+            Redraw(Tiles);
+        }
+        var inGrid = InGrid;
+        var rewritten = CurrentFile is { } file && Stamp(file) != shownStamp;
+        if (CurrentFile != before || (rewritten && !inGrid))
+        {
+            Show();
+            if (inGrid) EnterGrid();
+        }
+        else
+        {
+            Strip.SelectedIndex = Tiles.SelectedIndex = index;
+            UpdateTitle();
+        }
+    }
+
+    /// <summary>Makes again any thumbnail on screen whose file has been written to.</summary>
+    private void Redraw(ListViewBase list)
+    {
+        for (var i = 0; i < files.Count; i++)
+        {
+            if (list.ContainerFromIndex(i) is not SelectorItem { ContentTemplateRoot: Grid cell }) continue;
+            if (thumbnails.TryGetValue(files[i], out var known) && known.Stamp != Stamp(files[i]))
+                _ = LoadThumbnail((Image)cell.Children[1], files[i]);
+        }
+    }
+
+    private void SortBy(SortOrder order)
+    {
+        settings.Sort = order;
+        Refresh();
+    }
+
+    private void UpdateTitle()
+    {
+        if (CurrentFile is not { } file) return;
+        var name = Path.GetFileName(file);
+        TitleText.Text = name;
+        Title = $"{name} - Periscope";
+        var count = $"{index + 1} of {files.Count}";
+        if (!InGrid && Scroller.Visibility == Visibility.Visible && !isPreview &&
+            bitmap != null && Photo.Width > 0)
+            count += $" · {Math.Round(Photo.Width * Scroller.ZoomFactor * Density / bitmap.PixelWidth * 100)}%";
+        CountText.Text = count;
+    }
+
+    private void EnterGrid()
+    {
+        if (files.Count == 0) return;
+        StopSlideshow();
+        ++generation;
+        timer.Stop();
+        player.Pause();
+        player.Source = null;
+        Stage.Visibility = Visibility.Collapsed;
+        Tiles.Visibility = Visibility.Visible;
+        ApplyLayout();
+        Tiles.SelectedIndex = index;
+        Tiles.ScrollIntoView(Tiles.SelectedItem);
+        UpdateTitle();
+        // The cell only exists once the grid has been laid out.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            (Tiles.ContainerFromIndex(index) as Control)?.Focus(FocusState.Keyboard));
+    }
+
+    private void HideGrid()
+    {
+        if (!InGrid) return;
+        Tiles.Visibility = Visibility.Collapsed;
+        Stage.Visibility = Visibility.Visible;
+        ApplyLayout();
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private void LeaveGrid(int chosen)
+    {
+        if (chosen < 0 || chosen >= files.Count) return;
+        index = chosen;
+        // The last picture viewed must not flash up while this one loads.
+        picture = null;
+        Photo.Source = null;
+        Show();
+    }
+
+    private void ToggleGrid()
+    {
+        if (InGrid) LeaveGrid(Tiles.SelectedIndex >= 0 ? Tiles.SelectedIndex : index);
+        else EnterGrid();
+    }
+
+    private void ToggleSlideshow()
+    {
+        if (slideshow.IsEnabled)
+        {
+            StopSlideshow();
+            return;
+        }
+        if (files.Count < 2) return;
+        if (InGrid) LeaveGrid(Tiles.SelectedIndex);
+        slideshow.Start();
+        if (!IsFullScreen) ToggleFullScreen();
+        ApplyLayout();
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private void StopSlideshow()
+    {
+        if (!slideshow.IsEnabled) return;
+        slideshow.Stop();
+        if (IsFullScreen) ToggleFullScreen();
+        ApplyLayout();
+    }
+
+    private async void Rename()
+    {
+        if (CurrentFile is not { } file) return;
+        // Only the name is edited: losing the extension by accident would
+        // leave a file that nothing recognises.
+        var extension = Path.GetExtension(file);
+        var name = Path.GetFileNameWithoutExtension(file);
+        var box = new TextBox { Text = name };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 320 };
+        panel.Children.Add(box);
+        if (extension.Length > 0)
+            panel.Children.Add(new TextBlock { Text = $"The extension {extension} is kept.", Opacity = 0.6 });
+        box.Loaded += (_, _) =>
+        {
+            box.Focus(FocusState.Programmatic);
+            box.SelectAll();
+        };
+        var dialog = new ContentDialog
+        {
+            Title = "Rename",
+            Content = panel,
+            PrimaryButtonText = "Rename",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Root.XamlRoot,
+        };
+        if (await Ask(dialog) != ContentDialogResult.Primary) return;
+        var wanted = box.Text.Trim();
+        if (wanted.Length == 0 || wanted == name) return;
+        if (wanted.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            await Tell("Cannot rename", "A name cannot contain \\ / : * ? \" < > |");
+            return;
+        }
+        var target = Path.Combine(Path.GetDirectoryName(file)!, wanted + extension);
+        try
+        {
+            player.Source = null;
+            // Refuses to replace another file.
+            File.Move(file, target);
+            Refresh(target);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            await Tell("Cannot rename", e.Message);
+        }
+    }
+
+    private bool asking;
+
+    /// <summary>Shows a dialog; only one may be open at a time.</summary>
+    private async Task<ContentDialogResult> Ask(ContentDialog dialog)
+    {
+        if (asking) return ContentDialogResult.None;
+        asking = true;
+        slideshow.Stop();
+        try { return await dialog.ShowAsync(); }
+        finally { asking = false; }
+    }
+
+    private Task Tell(string title, string message) => Ask(new ContentDialog
+    {
+        Title = title,
+        Content = message,
+        CloseButtonText = "OK",
+        XamlRoot = Root.XamlRoot,
+    });
+
+    private async void ShowShortcuts()
+    {
+        const string text = """
+            ← →   Previous, next
+            Home, End   First, last
+            G   Grid of thumbnails
+            + −, mouse wheel   Zoom
+            0, 1   Fit window, actual size
+            R, Shift+R   Rotate
+            F   Full screen
+            S, F5   Slideshow
+            T, I   Thumbnails, details
+            Space   Play or pause, or next picture
+            Shift+← →   Skip 5 seconds of video
+            M, L   Mute, repeat video
+            F2   Rename
+            Delete   Move to Recycle Bin
+            Ctrl+O, Ctrl+C   Open, copy
+            """;
+        await Ask(new ContentDialog
+        {
+            Title = "Keyboard shortcuts",
+            Content = new ScrollViewer { Content = new TextBlock { Text = text, LineHeight = 24 } },
+            CloseButtonText = "Close",
+            XamlRoot = Root.XamlRoot,
+        });
+    }
+
+    private void Seek(int seconds)
+    {
+        var session = player.PlaybackSession;
+        var to = session.Position + TimeSpan.FromSeconds(seconds);
+        session.Position = to < TimeSpan.Zero ? TimeSpan.Zero : to;
+    }
+
+    private void OpenWith()
+    {
+        if (CurrentFile is { } file) Shell.OpenWith(Handle, file);
     }
 
     private void Go(int target)
     {
-        if (files.Count == 0) return;
+        if (files.Count == 0 || InGrid) return;
         if (Math.Abs(target - index) == 1) direction = target - index;
         var wrapped = ((target % files.Count) + files.Count) % files.Count;
         if (wrapped == index) return;
@@ -220,6 +619,8 @@ public sealed partial class MainWindow : Window
         timer.Stop();
         player.Pause();
         player.Source = null;
+        HideGrid();
+        shownStamp = CurrentFile is { } shown ? Stamp(shown) : "";
 
         if (CurrentFile is not { } file)
         {
@@ -229,10 +630,7 @@ public sealed partial class MainWindow : Window
             ShowMessage("No pictures left in this folder.");
             return;
         }
-        var name = Path.GetFileName(file);
-        TitleText.Text = name;
-        Title = $"{name} - Periscope";
-        CountText.Text = $"{index + 1} of {files.Count}";
+        UpdateTitle();
         Prefetch();
         Strip.SelectedIndex = index;
         Strip.ScrollIntoView(file, ScrollIntoViewAlignment.Default);
@@ -265,6 +663,7 @@ public sealed partial class MainWindow : Window
             ShowOnly(Scroller);
             Draw();
             Fit();
+            UpdateTitle();
             if (Environment.GetEnvironmentVariable("PERISCOPE_TIMING") != null)
             {
                 var ms = (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
@@ -298,15 +697,25 @@ public sealed partial class MainWindow : Window
         Fit();
     }
 
+    private void FillThumbnail(ContainerContentChangingEventArgs e)
+    {
+        if (e.InRecycleQueue) return;
+        var cell = (Grid)e.ItemContainer.ContentTemplateRoot;
+        var file = (string)e.Item;
+        ToolTipService.SetToolTip(cell, Path.GetFileName(file));
+        _ = LoadThumbnail((Image)cell.Children[1], file);
+    }
+
     private async Task LoadThumbnail(Image image, string file)
     {
         image.Tag = file;
+        var stamp = Stamp(file);
         if (thumbnails.TryGetValue(file, out var known))
         {
-            image.Source = known;
-            return;
+            image.Source = known.Image;
+            if (known.Stamp == stamp) return;
         }
-        image.Source = null;
+        else image.Source = null;
         await thumbnailSlots.WaitAsync();
         try
         {
@@ -325,7 +734,8 @@ public sealed partial class MainWindow : Window
                 // Explorer's thumbnails cover videos and formats the core lacks.
                 var storage = await StorageFile.GetFileFromPathAsync(file);
                 using var stream = await storage.GetThumbnailAsync(ThumbnailMode.SingleItem, 192);
-                if (stream != null)
+                // An app's icon says less than the placeholder does.
+                if (stream != null && stream.Type != ThumbnailType.Icon)
                 {
                     var target = new BitmapImage();
                     await target.SetSourceAsync(stream);
@@ -334,7 +744,7 @@ public sealed partial class MainWindow : Window
             }
             if (source == null) return;
             if (thumbnails.Count > 600) thumbnails.Clear();
-            thumbnails[file] = source;
+            thumbnails[file] = (source, stamp);
             if (Equals(image.Tag, file)) image.Source = source;
         }
         catch (Exception)
@@ -344,15 +754,16 @@ public sealed partial class MainWindow : Window
         finally { thumbnailSlots.Release(); }
     }
 
-    private void ToggleStrip() =>
-        Strip.Visibility = Strip.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    private void ToggleStrip()
+    {
+        settings.Thumbnails = !settings.Thumbnails;
+        ApplyLayout();
+    }
 
     private void ToggleDetails()
     {
-        var show = Details.Visibility != Visibility.Visible;
-        Details.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        // The panel sits beside the picture, not over it.
-        Stage.Margin = new Thickness(0, 0, show ? Details.Width : 0, 0);
+        settings.Details = !settings.Details;
+        ApplyLayout();
         ShowDetails();
     }
 
@@ -467,6 +878,7 @@ public sealed partial class MainWindow : Window
         Surface.Height = height;
         Scroller.MaxZoomFactor = (float)Math.Max(10, 32 / Density / scale);
         Scroller.ChangeView(0, 0, 1, true);
+        UpdateTitle();
     }
 
     private void ActualSize()
@@ -489,9 +901,8 @@ public sealed partial class MainWindow : Window
     {
         var full = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
         AppWindow.SetPresenter(full ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
-        if (full) Strip.Visibility = Visibility.Collapsed;
-        else Strip.Visibility = Visibility.Visible;
-        TitleBar.Visibility = Bar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
+        if (!full) StopSlideshow();
+        ApplyLayout();
     }
 
     private async void ChooseFile()
@@ -507,10 +918,12 @@ public sealed partial class MainWindow : Window
         if (CurrentFile is not { } file) return;
         player.Source = null;
         if (!Shell.Recycle(Handle, file)) return;
+        var inGrid = InGrid;
         files.RemoveAt(index);
-        Strip.ItemsSource = files.ToList();
+        SetFiles();
         index = Math.Min(index, files.Count - 1);
         Show();
+        if (inGrid) EnterGrid();
     }
 
     private async void Copy()

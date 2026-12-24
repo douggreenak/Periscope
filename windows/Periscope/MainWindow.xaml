@@ -24,6 +24,11 @@
             <AppBarButton x:Name="OpenButton" Icon="OpenFile" Label="Open (Ctrl+O)" ToolTipService.ToolTip="Open (Ctrl+O)" />
             <AppBarButton x:Name="PreviousButton" Icon="Back" Label="Previous" ToolTipService.ToolTip="Previous (Left)" />
             <AppBarButton x:Name="NextButton" Icon="Forward" Label="Next" ToolTipService.ToolTip="Next (Right)" />
+            <AppBarButton x:Name="GridButton" Label="Grid" ToolTipService.ToolTip="Grid (G)">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xF0E2;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <AppBarSeparator />
             <AppBarButton x:Name="RotateButton" Icon="Rotate" Label="Rotate" ToolTipService.ToolTip="Rotate (R)" />
             <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Delete" ToolTipService.ToolTip="Move to Recycle Bin (Del)" />
@@ -32,9 +37,26 @@
                 <AppBarButton x:Name="DetailsButton" Label="Details (I)" />
                 <AppBarButton x:Name="FitButton" Label="Fit to window" />
                 <AppBarButton x:Name="ActualButton" Label="Actual size" />
-                <AppBarButton x:Name="FullScreenButton" Label="Full screen" />
-                <AppBarButton x:Name="CopyButton" Label="Copy file" />
+                <AppBarButton x:Name="FullScreenButton" Label="Full screen (F)" />
+                <AppBarButton x:Name="SlideshowButton" Label="Slideshow (S)" />
+                <AppBarButton Label="Sort by">
+                    <AppBarButton.Flyout>
+                        <MenuFlyout>
+                            <RadioMenuFlyoutItem x:Name="SortName" Text="Name" GroupName="sort" />
+                            <RadioMenuFlyoutItem x:Name="SortDate" Text="Date changed" GroupName="sort" />
+                            <RadioMenuFlyoutItem x:Name="SortSize" Text="Size" GroupName="sort" />
+                            <MenuFlyoutSeparator />
+                            <ToggleMenuFlyoutItem x:Name="SortReverse" Text="Reverse order" />
+                        </MenuFlyout>
+                    </AppBarButton.Flyout>
+                </AppBarButton>
+                <AppBarSeparator />
+                <AppBarButton x:Name="CopyButton" Label="Copy file (Ctrl+C)" />
+                <AppBarButton x:Name="RenameButton" Label="Rename… (F2)" />
+                <AppBarButton x:Name="OpenWithButton" Label="Open with…" />
                 <AppBarButton x:Name="ShowButton" Label="Show in Explorer" />
+                <AppBarSeparator />
+                <AppBarButton x:Name="HelpButton" Label="Keyboard shortcuts (F1)" />
             </CommandBar.SecondaryCommands>
         </CommandBar>
 
@@ -61,6 +83,18 @@
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
+
+        <GridView x:Name="Tiles" Grid.Row="2" Grid.RowSpan="2" Visibility="Collapsed" SelectionMode="Single"
+                  Padding="8">
+            <GridView.ItemTemplate>
+                <DataTemplate>
+                    <Grid Width="176" Height="136">
+                        <FontIcon Glyph="&#xE91B;" FontSize="36" Opacity="0.5" />
+                        <Image Stretch="Uniform" />
+                    </Grid>
+                </DataTemplate>
+            </GridView.ItemTemplate>
+        </GridView>
 
         <ScrollViewer x:Name="Details" Grid.Row="2" HorizontalAlignment="Right" Width="260"
                       Visibility="Collapsed" IsTabStop="False">
