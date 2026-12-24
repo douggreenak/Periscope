@@ -78,11 +78,13 @@ public sealed partial class MainWindow : Window
         };
         Wire();
         RestoreWindow();
+        WireUpdates();
         ShowMessage("Press Ctrl+O, or drop a picture, video or folder here.");
         Root.Loaded += (_, _) =>
         {
             Root.Focus(FocusState.Programmatic);
             if (path != null) Open(path);
+            CheckForUpdatesSoon();
         };
     }
 

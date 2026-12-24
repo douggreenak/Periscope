@@ -10,16 +10,14 @@ use periscope_core::{Loader, PixelOrder};
 mod browser;
 mod canvas;
 mod settings;
+mod update;
 mod window;
 
 const APP_ID: &str = "io.github.douggreenak.Periscope";
 
 fn main() -> glib::ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {
-        println!(
-            "Periscope {}",
-            option_env!("PERISCOPE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-        );
+        println!("Periscope {}", update::VERSION);
         return glib::ExitCode::SUCCESS;
     }
     let started = Instant::now();

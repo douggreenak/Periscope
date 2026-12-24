@@ -16,6 +16,9 @@ pub struct Settings {
     pub details: bool,
     pub sort: Sort,
     pub descending: bool,
+    pub auto_update: bool,
+    /// Seconds since 1970.
+    pub checked: i64,
 }
 
 impl Default for Settings {
@@ -28,6 +31,8 @@ impl Default for Settings {
             details: false,
             sort: Sort::Name,
             descending: false,
+            auto_update: true,
+            checked: 0,
         }
     }
 }
@@ -72,6 +77,8 @@ impl Settings {
         settings.thumbnails = flag("thumbnails", true);
         settings.details = flag("details", false);
         settings.descending = flag("descending", false);
+        settings.auto_update = flag("auto-update", true);
+        settings.checked = keys.int64(GROUP, "update-checked").unwrap_or(0);
         if let Ok(sort) = keys.string(GROUP, "sort") {
             settings.sort = sort_from_name(&sort);
         }
@@ -87,6 +94,8 @@ impl Settings {
         keys.set_boolean(GROUP, "thumbnails", self.thumbnails);
         keys.set_boolean(GROUP, "details", self.details);
         keys.set_boolean(GROUP, "descending", self.descending);
+        keys.set_boolean(GROUP, "auto-update", self.auto_update);
+        keys.set_int64(GROUP, "update-checked", self.checked);
         keys.set_string(GROUP, "sort", sort_name(self.sort));
         let path = file();
         if let Some(folder) = path.parent() {

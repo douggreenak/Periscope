@@ -134,6 +134,7 @@ so no milestone is complete yet.
 - [x] Thumbnail grid
 - [x] Rotate, delete to trash, copy, drag and drop (drag and drop untested)
 - [x] Sort options, rename, live folder updates, slideshow, open with
+- [x] Updating from within the app
 - [x] Details panel, keyboard shortcuts
 - [x] Window, panels and sort order remembered
 

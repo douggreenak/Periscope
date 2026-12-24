@@ -56,6 +56,8 @@
                 <AppBarButton x:Name="OpenWithButton" Label="Open with…" />
                 <AppBarButton x:Name="ShowButton" Label="Show in Explorer" />
                 <AppBarSeparator />
+                <AppBarButton x:Name="UpdateButton" Label="Check for updates…" />
+                <AppBarToggleButton x:Name="AutoUpdateButton" Label="Check automatically" />
                 <AppBarButton x:Name="HelpButton" Label="Keyboard shortcuts (F1)" />
             </CommandBar.SecondaryCommands>
         </CommandBar>

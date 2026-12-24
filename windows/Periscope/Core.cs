@@ -43,6 +43,35 @@ internal static unsafe class Native
     [DllImport(Dll)] public static extern IntPtr ps_info([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern void ps_string_free(IntPtr text);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int Progress(IntPtr context, ulong done, ulong total);
+
+    [DllImport(Dll)] private static extern IntPtr ps_update_check([MarshalAs(Utf8)] string current, int package, out int status);
+    [DllImport(Dll)] private static extern IntPtr ps_update_download([MarshalAs(Utf8)] string update, [MarshalAs(Utf8)] string folder, Progress progress, IntPtr context, out int status);
+
+    private static string Take(IntPtr text)
+    {
+        if (text == IntPtr.Zero) return "";
+        var result = Marshal.PtrToStringUTF8(text)!;
+        ps_string_free(text);
+        return result;
+    }
+
+    /// <summary>Status 1 comes with "version, address, size, checksum", 2 with why it failed.</summary>
+    public static (int Status, string Text) CheckForUpdate(string current, int package)
+    {
+        var text = Take(ps_update_check(current, package, out var status));
+        return (status, text);
+    }
+
+    /// <summary>Status 0 comes with the file's path, 2 with why it failed.</summary>
+    public static (int Status, string Text) DownloadUpdate(string update, string folder, Progress progress)
+    {
+        var text = Take(ps_update_download(update, folder, progress, IntPtr.Zero, out var status));
+        GC.KeepAlive(progress);
+        return (status, text);
+    }
+
     /// <summary>File details as label and value pairs.</summary>
     public static List<(string Label, string Value)> Info(string path)
     {

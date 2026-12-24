@@ -41,6 +41,14 @@ PsImage *ps_loader_preview(const PsLoader *loader, const char *path);
 char *ps_info(const char *path);
 void ps_string_free(char *text);
 
+/* Updates. package: 0 = deb, 1 = Linux tar, 2 = dmg, 3 = Windows setup, 4 = zip.
+   status: 0 = up to date, 1 = returns "version\turl\tsize\tsha256", 2 = why not. */
+char *ps_update_check(const char *current, int32_t package, int32_t *status);
+/* status: 0 = returns the file's path, 2 = why not. progress returns 0 to stop. */
+char *ps_update_download(const char *update, const char *folder,
+                         int32_t (*progress)(void *context, uint64_t done, uint64_t total),
+                         void *context, int32_t *status);
+
 uint32_t ps_image_width(const PsImage *image);
 uint32_t ps_image_height(const PsImage *image);
 size_t ps_image_frame_count(const PsImage *image);

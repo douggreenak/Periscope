@@ -11,6 +11,7 @@ use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind};
 use crate::browser::Browser;
 use crate::canvas::Canvas;
 use crate::settings::{sort_from_name, sort_name, Settings};
+use crate::update;
 
 /// How far to read ahead, in the direction of travel and behind.
 const PICTURES_AHEAD: isize = 3;
@@ -29,7 +30,7 @@ pub struct Viewer {
     status: adw::StatusPage,
     toasts: adw::ToastOverlay,
     browser: Browser,
-    settings: RefCell<Settings>,
+    pub(crate) settings: RefCell<Settings>,
     /// The folder being shown, and the watch on it.
     folder: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
     rescan: RefCell<Option<glib::SourceId>>,
@@ -122,7 +123,14 @@ impl Viewer {
                 ("Show in Files", "win.show-in-files"),
             ]),
         );
-        menu.append_section(None, &section(&[("Keyboard Shortcuts", "win.shortcuts")]));
+        menu.append_section(
+            None,
+            &section(&[
+                ("Check for Updates…", "win.update"),
+                ("Check Automatically", "win.auto-update"),
+                ("Keyboard Shortcuts", "win.shortcuts"),
+            ]),
+        );
         let menu_button = gtk::MenuButton::new();
         menu_button.set_icon_name("open-menu-symbolic");
         menu_button.set_tooltip_text(Some("Menu"));
@@ -377,7 +385,7 @@ impl Viewer {
         }
     }
 
-    fn save_settings(&self) {
+    pub(crate) fn save_settings(&self) {
         let mut settings = self.settings.borrow_mut();
         settings.maximized = self.window.is_maximized();
         if !settings.maximized && !self.window.is_fullscreen() {
@@ -586,7 +594,7 @@ impl Viewer {
         }
     }
 
-    fn current(&self) -> Option<PathBuf> {
+    pub(crate) fn current(&self) -> Option<PathBuf> {
         self.files.borrow().get(self.index.get()).cloned()
     }
 
@@ -835,7 +843,7 @@ impl Viewer {
         self.loader.prefetch(wanted);
     }
 
-    fn toast(&self, message: &str) {
+    pub(crate) fn toast(&self, message: &str) {
         self.toasts
             .add_toast(adw::Toast::new(&glib::markup_escape_text(message)));
     }
@@ -988,6 +996,23 @@ impl Viewer {
             }
         });
         self.window.add_action(&descending);
+        self.add_action("update", |v| update::check(v, true));
+        let automatic = gio::SimpleAction::new_stateful(
+            "auto-update",
+            None,
+            &self.settings.borrow().auto_update.to_variant(),
+        );
+        let viewer = Rc::downgrade(self);
+        automatic.connect_activate(move |action, _| {
+            if let Some(v) = viewer.upgrade() {
+                let on = !v.settings.borrow().auto_update;
+                action.set_state(&on.to_variant());
+                v.settings.borrow_mut().auto_update = on;
+                v.save_settings();
+            }
+        });
+        self.window.add_action(&automatic);
+        update::check_soon(self);
         self.add_action("details", |v| {
             v.split.set_show_sidebar(!v.split.shows_sidebar());
             v.show_details();

@@ -12,6 +12,9 @@ public sealed class Settings
     public bool Details { get; set; }
     public SortOrder Sort { get; set; }
     public bool Descending { get; set; }
+    public bool AutoUpdate { get; set; } = true;
+    /// <summary>When updates were last looked for, in seconds since 1970.</summary>
+    public long UpdateChecked { get; set; }
 
     private static string File => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

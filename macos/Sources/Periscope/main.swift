@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let loader = Loader()
     private var viewer: ViewerController!
     private var requested: URL?
+    private var updater: Updater!
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Start decoding a file named on the command line before building the window.
@@ -13,8 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             requested = URL(fileURLWithPath: path).standardizedFileURL
             loader.prefetch([requested!])
         }
-        NSApp.mainMenu = makeMenu()
         viewer = ViewerController(loader: loader)
+        updater = Updater(viewer: viewer)
+        NSApp.mainMenu = makeMenu()
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let viewer = self?.viewer, event.window === viewer.window else { return event }
             return viewer.handleKey(event) ? nil : event
@@ -25,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viewer.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         if let url = requested { viewer.open(url) }
+        updater.checkSoon()
     }
 
     /// Files opened from Finder.
@@ -101,8 +104,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             holder.submenu = submenu
             return holder
         }
+        func updating(_ title: String, _ action: Selector) -> NSMenuItem {
+            let entry = item(title, action)
+            entry.target = updater
+            return entry
+        }
         menu("Periscope", [
             item("About Periscope", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            updating("Check for Updates…", #selector(Updater.checkForUpdates(_:))),
+            updating("Check Automatically", #selector(Updater.toggleAutomatic(_:))),
             .separator(),
             item("Hide Periscope", #selector(NSApplication.hide(_:)), "h"),
             item("Quit Periscope", #selector(NSApplication.terminate(_:)), "q"),

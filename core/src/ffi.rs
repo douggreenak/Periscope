@@ -1,12 +1,12 @@
 //! C interface used by the macOS and Windows front ends.
 //! `core/include/periscope.h` documents it.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
-use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, PixelOrder, Sort};
+use crate::{kind_of, Error, Folder, Image, Loader, MediaKind, Package, PixelOrder, Sort, Update};
 
 pub struct PsFolder {
     paths: Vec<CString>,
@@ -189,6 +189,88 @@ pub unsafe extern "C" fn ps_info(path: *const c_char) -> *mut c_char {
         .map(|(label, value)| format!("{label}\t{}\n", value.replace('\0', "")))
         .collect();
     CString::new(text).map_or(ptr::null_mut(), CString::into_raw)
+}
+
+/// Looks for a release newer than `current`. status: 0 = none, 1 = one is
+/// returned as "version<TAB>url<TAB>size<TAB>sha256", 2 = failed, with why.
+/// `package`: 0 = deb, 1 = Linux tar, 2 = dmg, 3 = Windows setup, 4 = zip.
+/// Blocks. Free the text with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_update_check(
+    current: *const c_char,
+    package: i32,
+    status: *mut i32,
+) -> *mut c_char {
+    let package = match package {
+        0 => Package::Deb,
+        1 => Package::LinuxTar,
+        2 => Package::MacDmg,
+        3 => Package::WindowsSetup,
+        _ => Package::WindowsZip,
+    };
+    let current = text_of(current).unwrap_or_default();
+    let (code, text) = match crate::check_for_update(current, package) {
+        Ok(None) => (0, String::new()),
+        Ok(Some(u)) => (
+            1,
+            format!("{}\t{}\t{}\t{}", u.version, u.url, u.size, u.sha256),
+        ),
+        Err(e) => (2, e),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    c_text(text)
+}
+
+/// Gets bytes done and in all; return 0 to give up.
+pub type PsProgress = Option<unsafe extern "C" fn(*mut c_void, u64, u64) -> i32>;
+
+/// Downloads what `ps_update_check` found into `folder`. status: 0 = ok, with
+/// the file's path, 2 = failed, with why. Blocks; `progress` is called on the
+/// same thread.
+#[no_mangle]
+pub unsafe extern "C" fn ps_update_download(
+    update: *const c_char,
+    folder: *const c_char,
+    progress: PsProgress,
+    context: *mut c_void,
+    status: *mut i32,
+) -> *mut c_char {
+    let fields: Vec<&str> = text_of(update).unwrap_or_default().split('\t').collect();
+    let result = match (fields.as_slice(), to_path(folder)) {
+        ([version, url, size, sha256], Some(folder)) => {
+            let update = Update {
+                version: version.to_string(),
+                url: url.to_string(),
+                size: size.parse().unwrap_or(0),
+                sha256: sha256.to_string(),
+            };
+            crate::download_update(&update, folder, &mut |done, total| {
+                progress.is_none_or(|report| report(context, done, total) != 0)
+            })
+        }
+        _ => Err("nothing to download".to_string()),
+    };
+    let (code, text) = match result {
+        Ok(path) => (0, path.to_string_lossy().into_owned()),
+        Err(e) => (2, e),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    c_text(text)
+}
+
+unsafe fn text_of<'a>(text: *const c_char) -> Option<&'a str> {
+    if text.is_null() {
+        return None;
+    }
+    CStr::from_ptr(text).to_str().ok()
+}
+
+fn c_text(text: String) -> *mut c_char {
+    CString::new(text.replace('\0', "")).map_or(ptr::null_mut(), CString::into_raw)
 }
 
 #[no_mangle]

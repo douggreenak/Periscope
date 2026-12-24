@@ -68,6 +68,23 @@ Thumbnails that take over 0.04 s to make are kept, up to 256 MB, in `~/.cache/pe
 (Windows). Deleting a photo does not remove its thumbnail at once. Set `PERISCOPE_CACHE` to
 use another folder, or set it empty to keep nothing.
 
+## Updates
+
+Once a day Periscope asks GitHub whether there is a newer release. If there is,
+it offers it: choose **Update** and it downloads the package, checks it against
+the release's checksums, installs it and reopens on the same file.
+
+"Check for Updates" in the menu looks at once, and "Check Automatically" turns
+the daily check off. The check sends nothing about you or your files, though
+GitHub sees your network address as with any download.
+
+| Installed from | How it updates |
+|---|---|
+| Windows installer or zip | Runs the new installer, or replaces the unzipped files |
+| macOS app | Replaces the app; it must not be run from the disk image |
+| `.deb` | Asks for your password, as installing any package does |
+| `.tar.gz` | Unpacks over the same folder, which you must be able to write to |
+
 ## Build
 
 All three need [Rust](https://rustup.rs).

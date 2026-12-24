@@ -11,6 +11,11 @@ A fast photo and video viewer with a native interface on each system.
 
 `SHA256SUMS.txt` lists checksums.
 
+## Updating
+
+From this version on, Periscope offers new releases itself and installs them when
+you choose **Update**. Coming from 0.2.0 or earlier, download this one by hand.
+
 ## These builds are not signed
 
 - **Windows** shows "Windows protected your PC": choose *More info*, then *Run anyway*.

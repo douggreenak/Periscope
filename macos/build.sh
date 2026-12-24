@@ -2,6 +2,8 @@
 # Builds macos/build/Periscope.app. Needs Rust and the Swift command line tools.
 set -e
 cd "$(dirname "$0")"
+# Also for the C code some libraries build, which would otherwise need this Mac's version.
+export MACOSX_DEPLOYMENT_TARGET=13.0
 # UNIVERSAL=1 builds for Intel and Apple silicon; needs Xcode and both Rust targets.
 if [ -n "$UNIVERSAL" ]; then
     for arch in x86_64 aarch64; do
