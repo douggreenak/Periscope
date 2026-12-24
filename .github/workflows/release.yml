@@ -63,6 +63,7 @@ jobs:
           python packaging/notices.py windows/build/THIRD-PARTY-NOTICES.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item LICENSE windows/build/LICENSE.txt
+          Copy-Item LICENSE-EXCEPTION windows/build/LICENSE-EXCEPTION.txt
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path windows/build/* -DestinationPath "dist/Periscope-$version-windows-x64.zip"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

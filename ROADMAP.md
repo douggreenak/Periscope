@@ -170,6 +170,6 @@ HDR display output, side-by-side compare, rating and culling. Editing stays out 
 | libmpv's embedding API draws with OpenGL or in software; macOS has deprecated OpenGL and WinUI 3 is built on Direct3D | Native video APIs are in use; revisit for MKV and WebM on macOS |
 | WinUI 3 start-up cost may miss the cold-start target | Measure in M0; consider a lighter Win32 window |
 | HEVC (HEIC, H.265) carries patent licensing concerns | Prefer operating system decoders where they exist; review before release |
-| Licences of libheif, FFmpeg and mpv add conditions to distribution | GPL-3.0-or-later is compatible; track every dependency. The bundled Windows App SDK is not GPL: add a linking exception before others redistribute Windows builds |
+| Licences of libheif, FFmpeg and mpv add conditions to distribution | GPL-3.0-or-later is compatible; track every dependency. The bundled Windows App SDK is not GPL, which LICENSE-EXCEPTION allows for |
 | A damaged RAW file can make the developing library ask for too much memory, which ends the app | Sizes are checked first and only TIFF-style files are developed; decoding in a separate process would close it fully |
 | Three front ends triple the UI work | Keep logic in the core; finish Linux first |

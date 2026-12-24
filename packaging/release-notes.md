@@ -19,4 +19,4 @@ A fast photo and video viewer with a native interface on each system.
 
 ## Licence
 
-GPL-3.0-or-later. The source for this release is the tagged commit.
+GPL-3.0-or-later, with a linking exception for Microsoft's libraries. The source for this release is the tagged commit.

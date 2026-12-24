@@ -28,7 +28,7 @@ if [ -n "$VERSION" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
         -c "Set :CFBundleVersion $VERSION" "$app/Contents/Info.plist"
 fi
-cp ../LICENSE "$app/Contents/Resources/"
+cp ../LICENSE ../LICENSE-EXCEPTION "$app/Contents/Resources/"
 for size in 16 32 128 256 512; do
     sips -z $size $size icon.png --out build/icon.iconset/icon_${size}x${size}.png >/dev/null
     sips -z $((size * 2)) $((size * 2)) icon.png --out build/icon.iconset/icon_${size}x${size}@2x.png >/dev/null

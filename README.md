@@ -108,4 +108,5 @@ open macos/build/Periscope.app
 ## Licence
 
 Periscope is free software under the GNU General Public License, version 3 or later. See
-[LICENSE](LICENSE). RAW developing uses [rawler](https://github.com/dnglab/dnglab) (LGPL-2.1).
+[LICENSE](LICENSE). A [linking exception](LICENSE-EXCEPTION) allows builds that include
+Microsoft's Windows App SDK and runtimes. RAW developing uses [rawler](https://github.com/dnglab/dnglab) (LGPL-2.1).

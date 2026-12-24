@@ -13,6 +13,7 @@ install -Dm755 target/release/periscope "$root/usr/bin/periscope"
 install -Dm644 "linux/data/$ID.desktop" "$root/usr/share/applications/$ID.desktop"
 install -Dm644 "linux/data/$ID.svg" "$root/usr/share/icons/hicolor/scalable/apps/$ID.svg"
 install -Dm644 LICENSE "$root/usr/share/doc/periscope/copyright"
+cat LICENSE-EXCEPTION >> "$root/usr/share/doc/periscope/copyright"
 python3 packaging/notices.py "$root/usr/share/doc/periscope/THIRD-PARTY-NOTICES"
 
 mkdir -p dist
