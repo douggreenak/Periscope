@@ -191,7 +191,6 @@ so no milestone is complete yet.
 ### M5: macOS
 - [x] AppKit front end (Core Animation rendering)
 - [x] Replacing Quick Look, file associations, Full Disk Access
-- [ ] Trackpad gestures
 - [ ] Signed and notarised build (needs a paid Apple Developer account)
 
 **Exit:** matches the Linux feature set.
@@ -206,18 +205,18 @@ so no milestone is complete yet.
 
 ### M7: Release 1.0
 - [x] .deb, tar.gz, .dmg and Windows installer, built by CI from a version tag
-- [ ] Flatpak and winget
-- [ ] Accessibility and translation pass
-- [ ] Website and documentation
+- [x] A welcome page, clear pages for trouble, the same tidy menus on all three systems
+- [x] Documentation: README and the list of file types
 
 ### After 1.0
+Flatpak and winget, translations, an accessibility pass, trackpad gestures on macOS, signed builds.
 HDR display output, side-by-side compare, rating and culling. Editing stays out of scope.
 
 ## Risks
 
 | Risk | Plan |
 |---|---|
-| libmpv's embedding API draws with OpenGL or in software; macOS has deprecated OpenGL and WinUI 3 is built on Direct3D | Native video APIs are in use; revisit for MKV and WebM on macOS |
+| libmpv's embedding API draws with OpenGL or in software; macOS has deprecated OpenGL and WinUI 3 is built on Direct3D | Native video APIs are in use; what they lack is converted by FFmpeg first |
 | WinUI 3 start-up cost may miss the cold-start target | Measure in M0; consider a lighter Win32 window |
 | HEVC (HEIC, H.265) carries patent licensing concerns | Prefer operating system decoders where they exist; review before release |
 | Licences of libheif, FFmpeg and mpv add conditions to distribution | GPL-3.0-or-later is compatible; track every dependency. The bundled Windows App SDK is not GPL, which LICENSE-EXCEPTION allows for |

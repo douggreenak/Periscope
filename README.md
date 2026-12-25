@@ -4,8 +4,8 @@ A very fast viewer for every kind of file, with a native interface on Linux, mac
 Windows. Pictures and video come first; 3D models, documents, text, archives and, failing all
 else, the bytes follow.
 
-**Status:** early. Builds for all three systems are on the
-[releases page](https://github.com/douggreenak/Periscope/releases); they are not signed by Apple or Microsoft yet.
+**Status:** stable. Builds for all three systems are on the
+[releases page](https://github.com/douggreenak/Periscope/releases); they are not signed by Apple or Microsoft.
 See the [roadmap](ROADMAP.md).
 
 Periscope is a viewer and deliberately edits nothing, though it can
@@ -57,7 +57,9 @@ shared Rust core (`core/`).
 | HEIC | yes | yes | needs codecs from the Microsoft Store |
 | Camera RAW | yes | yes | yes |
 | MP4 | yes | yes | yes |
-| MKV, WebM | yes | **no** | yes |
+| MKV, WebM | yes | yes, with FFmpeg | yes |
+| RealMedia, DSD and other video or sound the system lacks | with FFmpeg | with FFmpeg | with FFmpeg |
+| BPG | with FFmpeg | with FFmpeg | with FFmpeg |
 
 And everything else:
 
@@ -96,6 +98,9 @@ And everything else:
 
 A file with an unknown extension, or none, is recognised by its contents. Camera sidecar files
 (XMP, THM, AAE, DOP, PP3) beside a photo of the same name are left out of the list.
+
+"With FFmpeg" means that Periscope makes a copy your system can play, which takes a moment for a
+long video. It uses the FFmpeg installed, or offers to [download one](#exporting) once.
 
 "Yes" for Linux depends on the system's image loaders and GStreamer plugins.
 
@@ -169,6 +174,13 @@ A file that cannot be read shows a message. Headers claiming impossible sizes ar
 before any memory is set aside, and the decoders are exercised with randomly damaged files
 (`core/examples/fuzz.rs`). Very large files are cut short: models over 10 million triangles are
 not drawn.
+
+## Known limits
+
+- **Linux keeps about 10 MB of memory for every video opened** until Periscope closes. It is lost in
+  GTK's own video player, not in Periscope.
+- Blackmagic and RED camera files, QuarkXPress documents, and the shapes in JT, Creo, NX, Parasolid
+  and ACIS files need their makers' software.
 
 ## Thumbnail cache
 

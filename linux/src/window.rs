@@ -512,6 +512,13 @@ impl Viewer {
             }
         });
         let weak = Rc::downgrade(&viewer);
+        viewer.stack.connect_visible_child_notify(move |_| {
+            // The zoom belongs to pictures alone.
+            if let Some(v) = weak.upgrade() {
+                v.update_title();
+            }
+        });
+        let weak = Rc::downgrade(&viewer);
         viewer.window.connect_close_request(move |_| {
             if let Some(v) = weak.upgrade() {
                 v.save_settings();

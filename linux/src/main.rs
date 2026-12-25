@@ -43,6 +43,17 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| {
         // Full screen surrounds the picture with black, whatever the theme.
         let style = gtk::CssProvider::new();
+        // Unpacked without being installed, its icon lies beside the program.
+        let icons = std::env::current_exe().ok().and_then(|exe| {
+            let icons = exe.parent()?.parent()?.join("share/icons");
+            icons
+                .join("hicolor/scalable/apps")
+                .is_dir()
+                .then_some(icons)
+        });
+        if let (Some(icons), Some(display)) = (icons, gtk::gdk::Display::default()) {
+            gtk::IconTheme::for_display(&display).add_search_path(icons);
+        }
         style.load_from_string("window.showing .stage { background: black; }");
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(

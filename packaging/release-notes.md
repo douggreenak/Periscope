@@ -1,5 +1,24 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 1.0
+
+The first stable release.
+
+- **Easier to pick up.** A welcome page with buttons to open a file or a folder, a plain page with
+  what to do next when a file cannot be shown, and a readable list of keys (F1, or ? on a Mac).
+- **Tidier**: shorter menus, real file icons for what has no picture, and details that begin with the
+  kind of file, its date and its folder.
+- **MKV and WebM play on macOS**, and RealMedia, DSD and others on every system. Periscope makes a
+  copy that your system can play, with FFmpeg. If it is not installed, it offers to download it once.
+- **BPG** pictures and **ARRI** camera files. Outlook 2013 and later `.ost` files are read too, though
+  no real one was at hand to test with.
+- **Windows: fixed a crash at start** that could strike in folders with videos.
+- Linux: moving the mouse over the row of thumbnails no longer moves the highlight, and the file on
+  screen stays in the middle of the row.
+- macOS: the window remembers its place.
+
+Known: on Linux, about 10 MB of memory stays in use for every video opened, until Periscope closes.
+
 ## New in 0.9.1
 
 - **Early Canon (CRW)** files open at full size. Those of some PowerShots came up as grey noise.

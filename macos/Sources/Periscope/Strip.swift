@@ -126,7 +126,13 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         cell.picture.image = known?.image ?? fileIcon(url)
         if drawn && known?.stamp != stamp {
             let job = BlockOperation { [loader, weak self, weak cell] in
-                guard let image = loader.thumbnail(url, size: 192) else { return }
+                guard let image = loader.thumbnail(url, size: 192) else {
+                    // An icon alone does not say which file it is.
+                    DispatchQueue.main.async {
+                        if cell?.url == url { cell?.name.isHidden = false }
+                    }
+                    return
+                }
                 let thumbnail = NSImage(cgImage: image, size: .zero)
                 DispatchQueue.main.async {
                     self?.cache.setObject(

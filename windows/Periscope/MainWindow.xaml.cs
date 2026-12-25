@@ -1153,9 +1153,14 @@ public sealed partial class MainWindow : Window
     {
         playing = wanted;
         isCopy = copy;
+        var patience = Task.Delay(300);
         await SetSource(file, () => wanted == generation);
-        // Until then the controls would tell of the file before.
-        await Task.WhenAny(opened.Task, Task.Delay(1000));
+        // Until then the controls would tell of the file before, or of its failure.
+        var ready = Task.WhenAny(opened.Task, Task.Delay(8000));
+        if (await Task.WhenAny(ready, patience) != ready && playing == wanted && !InGrid &&
+            Player.Visibility != Visibility.Visible && Card.Visibility != Visibility.Visible)
+            Busy.IsActive = true;
+        await ready;
         // Left, or already found to be unplayable.
         if (playing != wanted || wanted != generation || InGrid) return;
         var kind = CurrentFile is { } current ? Native.KindOf(current) : Kind.Other;

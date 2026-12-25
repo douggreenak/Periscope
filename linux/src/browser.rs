@@ -1,7 +1,9 @@
 //! The folder's thumbnails: a row under the picture and a grid that replaces
 //! it, sharing one list and one selection.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -34,6 +36,8 @@ pub struct Browser {
     pub strip: gtk::ScrolledWindow,
     pub grid: gtk::ScrolledWindow,
     strip_list: gtk::ListView,
+    /// The row is being changed by the program, not by a click.
+    busy: Rc<Cell<bool>>,
     grid_list: gtk::GridView,
     names: gtk::StringList,
     selection: gtk::SingleSelection,
@@ -68,9 +72,16 @@ impl Browser {
         strip_list.set_orientation(gtk::Orientation::Horizontal);
         // The arrow keys go from file to file wherever the focus is.
         strip_list.set_can_focus(false);
-        strip_list.set_single_click_activate(true);
         strip_list.add_css_class("navigation-sidebar");
-        strip_list.connect_activate(move |_, position| chosen(position as usize));
+        // One click opens. GTK's own way to do that also moves the highlight to
+        // whatever is under the pointer.
+        let busy = Rc::new(Cell::new(false));
+        let ours = busy.clone();
+        selection.connect_selected_notify(move |s| {
+            if !ours.get() && s.selected() != gtk::INVALID_LIST_POSITION {
+                chosen(s.selected() as usize);
+            }
+        });
         let strip = gtk::ScrolledWindow::builder()
             .vscrollbar_policy(gtk::PolicyType::Never)
             .child(&strip_list)
@@ -95,13 +106,21 @@ impl Browser {
             selection,
             many,
             queue,
+            busy,
         }
+    }
+
+    /// Changes the row without that counting as a click.
+    fn quietly(&self, change: impl FnOnce()) {
+        let before = self.busy.replace(true);
+        change();
+        self.busy.set(before);
     }
 
     pub fn set_files(&self, files: &[PathBuf]) {
         let uris: Vec<String> = files.iter().map(|p| uri(p)).collect();
         let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
-        self.names.splice(0, self.names.n_items(), &uris);
+        self.quietly(|| self.names.splice(0, self.names.n_items(), &uris));
     }
 
     /// Draws one thumbnail again, for a file whose contents changed.
@@ -109,8 +128,10 @@ impl Browser {
         if let Some(name) = self.names.string(index as u32) {
             let selected = self.selection.selected();
             let marked = self.many.is_selected(index as u32);
-            self.names.splice(index as u32, 1, &[&name]);
-            self.selection.set_selected(selected);
+            self.quietly(|| {
+                self.names.splice(index as u32, 1, &[&name]);
+                self.selection.set_selected(selected);
+            });
             if marked {
                 self.many.select_item(index as u32, false);
             }
@@ -143,10 +164,16 @@ impl Browser {
     pub fn select(&self, index: usize) {
         self.queue.near.store(index as u32, Ordering::Relaxed);
         if (index as u32) < self.names.n_items() {
-            self.selection.set_selected(index as u32);
+            self.quietly(|| self.selection.set_selected(index as u32));
             self.many.select_item(index as u32, true);
             reveal(&self.strip_list, index as u32, |list, at| {
-                list.scroll_to(at, gtk::ListScrollFlags::NONE, None)
+                list.scroll_to(at, gtk::ListScrollFlags::NONE, None);
+                // In the middle, to show what comes next as well. All are as wide.
+                let (Some(room), Some(files)) = (list.hadjustment(), list.model()) else {
+                    return;
+                };
+                let each = room.upper() / f64::from(files.n_items().max(1));
+                room.set_value(each * (f64::from(at) + 0.5) - room.page_size() / 2.0);
             });
         }
     }
@@ -299,20 +326,21 @@ fn worker(queue: &Queue, loader: &Loader) {
                 }
             }
         };
-        let Ok(picture) = loader
+        let made = loader
             .thumbnail(&path, SIZE)
-            .or_else(|_| system_thumbnail(&path))
-        else {
-            continue;
-        };
+            .or_else(|_| system_thumbnail(&path));
         let wanted = uri(&path);
         glib::idle_add_once(move || {
             // The widget may have been reused for another file meanwhile.
-            if let Some(image) = target.upgrade() {
-                if image.widget_name() == wanted {
-                    image.set_pixel_size(image.height_request());
-                    image.set_paintable(Some(&texture(&picture, 0)));
-                }
+            let Some(image) = target.upgrade().filter(|i| i.widget_name() == wanted) else {
+                return;
+            };
+            if let Ok(picture) = made {
+                image.set_pixel_size(image.height_request());
+                image.set_paintable(Some(&texture(&picture, 0)));
+            } else if let Some(name) = image.next_sibling() {
+                // An icon alone does not say which file it is.
+                name.set_visible(true);
             }
         });
     }
