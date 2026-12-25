@@ -8,7 +8,7 @@ use std::path::Path;
 use quick_xml::events::Event;
 use serde_json::Value;
 
-use crate::decode::{failed, read_capped, Error};
+use crate::decode::{failed, read_capped, told, Error};
 use crate::mesh::{too_many, Point, Triangle, MAX_FILE, MAX_TRIANGLES};
 
 pub(crate) const EXTENSIONS: &[&str] = &[
@@ -78,7 +78,7 @@ pub(crate) fn open(path: &Path, format: &str) -> Result<Drawing, Error> {
         "step" | "stp" | "p21" => step(&data)?,
         "iges" | "igs" => iges(&data)?,
         "bgcode" => {
-            gcode(&crate::packed::plain_gcode(&data).ok_or_else(|| failed("the file is damaged"))?)?
+            gcode(&crate::packed::plain_gcode(&data).ok_or_else(|| told("the file is damaged"))?)?
         }
         "gcode" | "gco" | "nc" | "ngc" => gcode(&data)?,
         _ => crate::shapes::open(&data, format)?,
@@ -104,7 +104,7 @@ struct Property {
 }
 
 fn ply(data: &[u8]) -> Result<Drawing, Error> {
-    let end = memchr::memmem::find(data, b"end_header").ok_or_else(|| failed("not a PLY file"))?;
+    let end = memchr::memmem::find(data, b"end_header").ok_or_else(|| told("not a PLY file"))?;
     let body = end + data[end..].iter().position(|&b| b == b'\n').unwrap_or(0) + 1;
     let header = String::from_utf8_lossy(&data[..end]);
     let mut format = "";
@@ -234,7 +234,7 @@ fn off(data: &[u8]) -> Result<Drawing, Error> {
         words.next();
     }
     let mut next = || words.next()?.parse::<f32>().ok();
-    let bad = || failed("the file is cut short");
+    let bad = || told("the file is cut short");
     let (count, faces) = (next().ok_or_else(bad)?, next().ok_or_else(bad)?);
     next();
     let mut points = Vec::new();
@@ -496,7 +496,7 @@ impl Gltf {
 
     fn primitive(&self, p: &Value, matrix: &Matrix, out: &mut Drawing) -> Result<(), Error> {
         if !p["extensions"]["KHR_draco_mesh_compression"].is_null() {
-            return Err(failed(
+            return Err(told(
                 "this model is compressed in a way Periscope cannot read",
             ));
         }
@@ -580,7 +580,7 @@ fn gltf(data: &[u8], path: &Path) -> Result<Drawing, Error> {
                     .all(|c| matches!(c, std::path::Component::Normal(_)));
                 match path.parent().filter(|_| plain) {
                     Some(folder) => read_capped(&folder.join(name), MAX_FILE)
-                        .map_err(|_| failed("a file that belongs with this model is missing"))?,
+                        .map_err(|_| told("a file that belongs with this model is missing"))?,
                     None => Vec::new(),
                 }
             }
@@ -990,7 +990,7 @@ fn joined(corners: &[([f64; 3], f64)], closed: bool) -> Vec<Vec<[f64; 3]>> {
 
 fn dxf(data: &[u8]) -> Result<Drawing, Error> {
     if data.starts_with(b"AutoCAD Binary DXF") {
-        return Err(failed("binary DXF drawings cannot be read"));
+        return Err(told("binary DXF drawings cannot be read"));
     }
     let text = String::from_utf8_lossy(data);
     let mut lines = text.lines().map(str::trim);
@@ -1671,7 +1671,7 @@ fn step(data: &[u8]) -> Result<Drawing, Error> {
         step.edges(&all, &mut out, &mut edges)?;
     }
     if out.lines.is_empty() {
-        return Err(failed("there are no edges to draw"));
+        return Err(told("there are no edges to draw"));
     }
     Ok(out)
 }
@@ -1800,7 +1800,7 @@ fn iges(data: &[u8]) -> Result<Drawing, Error> {
         out.path(&path)?;
     }
     if out.lines.is_empty() {
-        return Err(failed("there are no lines to draw"));
+        return Err(told("there are no lines to draw"));
     }
     Ok(out)
 }

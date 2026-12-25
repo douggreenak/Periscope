@@ -8,7 +8,7 @@ use quick_xml::events::{BytesStart, Event};
 use serde_json::Value;
 
 use crate::bytes::Bytes;
-use crate::decode::{failed, Error};
+use crate::decode::{failed, told, Error};
 use crate::mesh::{too_many, Point, MAX_FILE, MAX_TRIANGLES};
 use crate::models::{
     cross, multiply, single, tokens, transform, Drawing, Matrix, MAX_LINES, UNMOVED,
@@ -40,7 +40,7 @@ pub(crate) fn open(data: &[u8], format: &str) -> Result<Drawing, Error> {
 }
 
 pub(crate) fn damaged() -> Error {
-    failed("the file is damaged, or of a kind Periscope cannot read")
+    told("the file is damaged, or of a kind Periscope cannot read")
 }
 
 fn from_xyz(p: &[f64]) -> Point {
@@ -1548,7 +1548,7 @@ fn pcd(d: &[u8]) -> Option<Result<Drawing, Error>> {
                 Some([v(x)?, v(y)?, v(z)?])
             })))
         }
-        _ => Some(Err(failed("compressed point clouds cannot be drawn"))),
+        _ => Some(Err(told("compressed point clouds cannot be drawn"))),
     }
 }
 
@@ -1668,7 +1668,7 @@ fn area(mut p: Vec<[f64; 2]>, out: &mut Drawing) -> Result<(), Error> {
 fn gerber(d: &[u8]) -> Result<Drawing, Error> {
     let text = String::from_utf8_lossy(d);
     if !text.contains("%FS") && !text.contains("%ADD") {
-        return Err(failed("not a circuit board layer"));
+        return Err(told("not a circuit board layer"));
     }
     let mut out = Drawing {
         z_up: true,

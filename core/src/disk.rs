@@ -18,6 +18,22 @@ pub(crate) const WORTH_KEEPING: Duration = Duration::from_millis(40);
 /// The oldest thumbnails are removed once the folder grows past this.
 const LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 
+/// What is kept shows what is in the user's files: for their eyes only.
+pub(crate) fn create_private(folder: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
+}
+
+/// A name for what is made from a file. Changing the file changes the name.
+pub(crate) fn name(path: &Path, modified: Option<SystemTime>, length: u64) -> String {
+    let mut hasher = DefaultHasher::new();
+    (path, modified, length).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 pub(crate) struct Store {
     folder: PathBuf,
 }
@@ -25,6 +41,10 @@ pub(crate) struct Store {
 impl Store {
     pub(crate) fn at(folder: PathBuf) -> Store {
         Store { folder }
+    }
+
+    pub(crate) fn folder(self) -> PathBuf {
+        self.folder
     }
 
     /// The user's cache folder, if there is one.
@@ -105,13 +125,8 @@ impl Store {
         }
     }
 
-    /// Thumbnails show what is in the user's pictures: keep them private.
     fn create(&self) -> Option<()> {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&self.folder).ok()
+        create_private(&self.folder).ok()
     }
 
     fn prune(&self, limit: u64) {

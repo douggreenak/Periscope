@@ -7,9 +7,7 @@ use std::path::Path;
 use image::metadata::Orientation;
 use image::{ImageFormat, ImageReader};
 
-use crate::decode::{
-    decode, failed, finish, jpeg_reduced, read_capped, still, Error, Frame, Image,
-};
+use crate::decode::{decode, finish, jpeg_reduced, read_capped, still, told, Error, Frame, Image};
 use crate::develop::develop;
 use crate::folder::{extension, kind_of, MediaKind};
 use crate::pixels;
@@ -243,7 +241,7 @@ const QUICK_MIN: u32 = 1440;
 /// it is all there is: the full load would show nothing more.
 pub fn quick(path: &Path) -> Result<(Image, bool), Error> {
     if !matches!(kind_of(path), MediaKind::Image) {
-        return Err(failed("a video"));
+        return Err(told("a video"));
     }
     let raw = is_raw(path);
     if raw {
@@ -361,19 +359,19 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
     }
     // Decoder bugs must show as a broken thumbnail, not take the app down.
     let picture = std::panic::catch_unwind(|| decode(path))
-        .unwrap_or_else(|_| Err(failed("the decoder crashed")))?;
+        .unwrap_or_else(|_| Err(told("the decoder crashed")))?;
     shrink(picture, max)
 }
 
 /// As `shrink`, leaving the picture it came from as it was.
 pub(crate) fn shrink_first(picture: &Image, max: u32) -> Result<Image, Error> {
-    let frame = picture.frames.first().ok_or_else(|| failed("no picture"))?;
+    let frame = picture.frames.first().ok_or_else(|| told("no picture"))?;
     let (width, height) = (picture.width, picture.height);
     let long = width.max(height).max(1);
     let scale = |side: u32| ((side as u64 * max.min(long) as u64 / long as u64) as u32).max(1);
     let (to_w, to_h) = (scale(width), scale(height));
     if frame.pixels.len() != width as usize * height as usize * 4 {
-        return Err(failed("inconsistent picture size"));
+        return Err(told("inconsistent picture size"));
     }
     Ok(Image {
         width: to_w,
@@ -393,7 +391,7 @@ fn shrink(mut picture: Image, max: u32) -> Result<Image, Error> {
     if long > max {
         let scale = |side: u32| ((side as u64 * max as u64 / long as u64) as u32).max(1);
         if pixels.len() != width as usize * height as usize * 4 {
-            return Err(failed("inconsistent picture size"));
+            return Err(told("inconsistent picture size"));
         }
         let (to_w, to_h) = (scale(width), scale(height));
         pixels = pixels::shrink(&pixels, width, height, to_w, to_h);

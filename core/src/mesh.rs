@@ -9,7 +9,7 @@ use std::path::Path;
 use quick_xml::events::{BytesStart, Event};
 use rayon::prelude::*;
 
-use crate::decode::{failed, read_capped, Error, Frame, Image};
+use crate::decode::{failed, read_capped, told, Error, Frame, Image};
 use crate::format;
 use crate::models::{self, Drawing};
 
@@ -55,7 +55,7 @@ impl Mesh {
         };
         triangles.retain(|t| t.iter().flatten().all(|v| v.is_finite()));
         if triangles.is_empty() && lines.is_empty() {
-            return Err(failed("there is nothing in it to draw"));
+            return Err(told("there is nothing in it to draw"));
         }
         let mut heights = triangles
             .iter()
@@ -93,7 +93,7 @@ impl Mesh {
             .sum::<f32>()
             .sqrt();
         if !(radius > 0.0 && radius.is_finite()) {
-            return Err(failed("the model has no size"));
+            return Err(told("the model has no size"));
         }
         Ok(Mesh {
             triangles,
@@ -392,7 +392,7 @@ fn fill(t: &Triangle, top: usize, width: usize, pixels: &mut [u8], depth: &mut [
 }
 
 pub(crate) fn too_many() -> Error {
-    failed("the model is too detailed to show")
+    told("the model is too detailed to show")
 }
 
 fn stl(data: &[u8]) -> Result<Vec<Triangle>, Error> {
@@ -413,7 +413,7 @@ fn stl(data: &[u8]) -> Result<Vec<Triangle>, Error> {
         }
         return Ok(points.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect());
     }
-    let records = data.get(84..).ok_or_else(|| failed("not an STL file"))?;
+    let records = data.get(84..).ok_or_else(|| told("not an STL file"))?;
     let count = count.unwrap_or(0).min(records.len() / 50);
     if count > MAX_TRIANGLES {
         return Err(too_many());
@@ -644,7 +644,7 @@ fn three_mf(path: &Path) -> Result<Vec<Triangle>, Error> {
         .filter(|n| n.to_ascii_lowercase().ends_with(".model"))
         // The main model sits above the folder of its parts.
         .min_by_key(|n| (n.matches('/').count(), n.len()))
-        .ok_or_else(|| failed("no model inside"))?
+        .ok_or_else(|| told("no model inside"))?
         .to_string();
     let mut assembly = Assembly {
         archive,

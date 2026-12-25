@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::decode::{failed, read_capped, Error, Frame, Image};
+use crate::decode::{failed, read_capped, told, Error, Frame, Image};
 use crate::format;
 use crate::mesh::{is_model, Mesh};
 use crate::previews;
@@ -64,20 +64,20 @@ impl Scene {
             } else if format == "pdf" {
                 let data = read_capped(path, MAX_PDF)?;
                 let pdf = hayro::hayro_syntax::Pdf::new(data)
-                    .map_err(|_| failed("this PDF is damaged or password-protected"))?;
+                    .map_err(|_| told("this PDF is damaged or password-protected"))?;
                 Ok(Scene::Pages(Box::new(pdf)))
             } else if matches!(format.as_str(), "cbz" | "cbr" | "cbt" | "cb7") {
                 let pages = comic(path, &format)?;
                 Ok(Scene::Comic(path.to_path_buf(), pages, Box::default()))
             } else if matches!(format.as_str(), "djvu" | "djv") {
                 let book = crate::djvu::Book::open(read_capped(path, MAX_PDF)?);
-                let book = book.ok_or_else(|| failed("this DjVu file is damaged, or in pieces"))?;
+                let book = book.ok_or_else(|| told("this DjVu file is damaged, or in pieces"))?;
                 Ok(Scene::Scan(Box::new(book)))
             } else {
                 Err(Error::Unsupported)
             }
         })
-        .unwrap_or_else(|_| Err(failed("the reader crashed")))
+        .unwrap_or_else(|_| Err(told("the reader crashed")))
     }
 
     /// Zero for a model.
@@ -121,14 +121,14 @@ impl Scene {
             Scene::Model(_) => self.view(YAW, PITCH, 1.0, long, long * 3 / 4),
             Scene::Pages(pdf) => {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page(pdf, index, long)))
-                    .unwrap_or_else(|_| Err(failed("the page could not be drawn")))
+                    .unwrap_or_else(|_| Err(told("the page could not be drawn")))
             }
             Scene::Scan(book) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scanned(book, index, long)
             }))
-            .unwrap_or_else(|_| Err(failed("the page could not be drawn"))),
+            .unwrap_or_else(|_| Err(told("the page could not be drawn"))),
             Scene::Comic(path, names, unpacked) => {
-                let data = match names.get(index).ok_or_else(|| failed("no such page"))? {
+                let data = match names.get(index).ok_or_else(|| told("no such page"))? {
                     ComicPage::Named(name) => {
                         let mut archive = open_zip(path)?;
                         crate::text::entry(&mut archive, name, MAX_PDF).map_err(failed)?
@@ -148,7 +148,7 @@ impl Scene {
                 std::panic::catch_unwind(|| crate::rasters::library(&data))
                     .unwrap_or(None)
                     .map(|p| crate::decode::finish(p, None))
-                    .ok_or_else(|| failed("the page could not be drawn"))
+                    .ok_or_else(|| told("the page could not be drawn"))
                     .and_then(|p| crate::preview::shrink_first(&p, long))
             }
         }
@@ -209,7 +209,7 @@ fn comic(path: &Path, format: &str) -> Result<Vec<ComicPage>, Error> {
     };
     pages.retain(|(n, _)| is_page(n));
     if pages.is_empty() {
-        return Err(failed("there are no pictures in it that can be read"));
+        return Err(told("there are no pictures in it that can be read"));
     }
     pages.sort_by(|a, b| crate::folder::natural_cmp(&a.0, &b.0));
     Ok(pages.into_iter().map(|p| p.1).collect())
@@ -258,11 +258,11 @@ fn unpack(
             if held.rar.is_none() {
                 held.rar = rar(path);
             }
-            let rar = held.rar.as_mut().ok_or_else(|| failed("no archive"))?;
+            let rar = held.rar.as_mut().ok_or_else(|| told("no archive"))?;
             return rar.extract_to_vec(*number).map_err(failed);
         }
         ComicPage::Seven(name) => name,
-        _ => return Err(failed("no such page")),
+        _ => return Err(told("no such page")),
     };
     if !held.seven.contains_key(name) {
         let mut archive = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())
@@ -286,15 +286,15 @@ fn unpack(
             .map_err(failed)?;
     }
     let data = held.seven.get(name).cloned();
-    data.ok_or_else(|| failed("the page could not be unpacked"))
+    data.ok_or_else(|| told("the page could not be unpacked"))
 }
 
 fn scanned(book: &crate::djvu::Book, index: usize, long: u32) -> Result<Image, Error> {
     let (w, h, pixels) = book
         .page(index)
-        .ok_or_else(|| failed("the page is damaged"))?;
+        .ok_or_else(|| told("the page is damaged"))?;
     let (w, h) = (w as u32, h as u32);
-    let mut page = image::RgbImage::from_raw(w, h, pixels).ok_or_else(|| failed("no pixels"))?;
+    let mut page = image::RgbImage::from_raw(w, h, pixels).ok_or_else(|| told("no pixels"))?;
     if w.max(h) > long {
         let size = |v: u32| (u64::from(v) * u64::from(long) / u64::from(w.max(h))).max(1) as u32;
         page = image::imageops::thumbnail(&page, size(w), size(h));
@@ -308,13 +308,10 @@ fn scanned(book: &crate::djvu::Book, index: usize, long: u32) -> Result<Image, E
 fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image, Error> {
     use hayro::vello_cpu::color::palette::css::WHITE;
 
-    let page = pdf
-        .pages()
-        .get(index)
-        .ok_or_else(|| failed("no such page"))?;
+    let page = pdf.pages().get(index).ok_or_else(|| told("no such page"))?;
     let (w, h) = page.render_dimensions();
     if !(w >= 1.0 && h >= 1.0 && w.is_finite() && h.is_finite()) {
-        return Err(failed("the page has no size"));
+        return Err(told("the page has no size"));
     }
     let scale = long as f32 / w.max(h);
     let settings = hayro::PixmapSettings {
@@ -346,7 +343,7 @@ pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
     Some(match format.as_str() {
         "ttf" | "otf" | "ttc" | "woff" | "woff2" | "eot" => font(path),
         "pfb" | "pfa" => read_capped(path, MAX_FONT).and_then(|d| {
-            let svg = crate::fonts::type1(&d).ok_or_else(|| failed("not a font this can read"))?;
+            let svg = crate::fonts::type1(&d).ok_or_else(|| told("not a font this can read"))?;
             crate::decode::svg_from(svg.as_bytes(), path)
         }),
         "bdf" | "fon" | "fnt" => read_capped(path, MAX_FONT).and_then(|d| {
@@ -355,7 +352,7 @@ pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
             } else {
                 crate::fonts::fnt(&d)
             };
-            let sample = sample.ok_or_else(|| failed("not a font this can read"))?;
+            let sample = sample.ok_or_else(|| told("not a font this can read"))?;
             Ok(crate::decode::finish(sample, None))
         }),
         "swf" | "pict" | "pct" | "wpg" => read_capped(path, MAX_FONT).and_then(|d| {
@@ -364,7 +361,7 @@ pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
                 "wpg" => crate::pict::wpg(&d),
                 _ => crate::pict::pict(&d),
             };
-            let svg = svg.ok_or_else(|| failed("there is nothing in it that can be drawn"))?;
+            let svg = svg.ok_or_else(|| told("there is nothing in it that can be drawn"))?;
             crate::decode::svg_from(svg.as_bytes(), path)
         }),
         "wmf" | "emf" | "wmz" | "emz" => {
@@ -389,7 +386,7 @@ pub(crate) fn metafile(data: &[u8], path: &Path) -> Result<Image, Error> {
             .read_to_end(&mut unpacked);
     }
     let data = if unpacked.is_empty() { data } else { &unpacked };
-    let svg = crate::metafile::svg(data).ok_or_else(|| failed("not a metafile this can read"))?;
+    let svg = crate::metafile::svg(data).ok_or_else(|| told("not a metafile this can read"))?;
     crate::decode::svg_from(svg.as_bytes(), path)
 }
 
@@ -437,7 +434,7 @@ fn font(path: &Path) -> Result<Image, Error> {
     let mut fonts = usvg::fontdb::Database::new();
     let mut data = read_capped(path, MAX_FONT)?;
     if data.starts_with(b"wOFF") {
-        data = unwrap_woff(&data).ok_or_else(|| failed("the font is damaged"))?;
+        data = unwrap_woff(&data).ok_or_else(|| told("the font is damaged"))?;
     } else if let Some(font) = crate::fonts::unwrap(&data) {
         data = font;
     }
@@ -447,7 +444,7 @@ fn font(path: &Path) -> Result<Image, Error> {
         .next()
         .and_then(|f| f.families.first())
         .map(|(name, _)| name.clone())
-        .ok_or_else(|| failed("not a font this can read"))?;
+        .ok_or_else(|| told("not a font this can read"))?;
     let escape = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -484,7 +481,7 @@ fn font(path: &Path) -> Result<Image, Error> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(&svg, &Default::default(), &resolvers).map_err(failed)?;
-    let mut pixmap = tiny_skia::Pixmap::new(1600, 1100).ok_or_else(|| failed("too large"))?;
+    let mut pixmap = tiny_skia::Pixmap::new(1600, 1100).ok_or_else(|| told("too large"))?;
     resvg::render(
         &tree,
         tiny_skia::Transform::identity(),

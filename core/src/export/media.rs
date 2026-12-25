@@ -151,7 +151,7 @@ fn tool() -> Option<PathBuf> {
 }
 
 /// Bytes to download before converting; `u64::MAX` if there is no way to.
-pub(super) fn to_download() -> u64 {
+pub(crate) fn to_download() -> u64 {
     if tool().is_some() {
         return 0;
     }
@@ -689,6 +689,98 @@ pub(crate) fn frame(path: &Path, max: u32) -> Option<Vec<u8>> {
     })
 }
 
+/// A copy of a video or sound that every system can play, for one that this
+/// system cannot. Kept for a few days in the cache. Blocks.
+pub(crate) fn playable(path: &Path, progress: Progress) -> Result<PathBuf, String> {
+    let meta = fs::metadata(path).map_err(unsaved)?;
+    let folder = crate::disk::Store::user()
+        .map_or_else(|| std::env::temp_dir().join("periscope"), |s| s.folder())
+        .join("playable");
+    crate::disk::create_private(&folder).map_err(unsaved)?;
+    let name = crate::disk::name(path, meta.modified().ok(), meta.len());
+    for end in ["mp4", "wav"] {
+        let made = folder.join(format!("{name}.{end}"));
+        if made.is_file() {
+            return Ok(made);
+        }
+    }
+    clear_out(&folder);
+
+    let path = std::path::absolute(path).map_err(unsaved)?;
+    let (tool, probe, start) = begin(&path, progress)?;
+    let moving = probe.streams.iter().any(|s| s.kind == Kind::Video);
+    let end = if moving { "mp4" } else { "wav" };
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let part = folder.join(format!(
+        "{name}-{}-{}.part",
+        std::process::id(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let ready = |mut arguments: Vec<String>| {
+        for word in &mut arguments {
+            match word.as_str() {
+                "fast" => *word = "veryfast".to_string(),
+                // Moves everything once more at the end, for the web's sake.
+                "+faststart" => *word = "+disable_chpl".to_string(),
+                _ => {}
+            }
+        }
+        if !moving {
+            arguments.extend(["-ar", "48000", "-ac", "2", "-f", "wav"].map(String::from));
+        }
+        arguments
+    };
+    let made = folder.join(format!("{name}.{end}"));
+    let done = attempt(&tool, &path, end, &probe, &part, &ready, &mut |done| {
+        progress(start + (1.0 - start) * done)
+    })
+    .and_then(|()| fs::rename(&part, &made).map_err(unsaved));
+    let _ = fs::remove_file(&part);
+    done.map(|()| made)
+}
+
+/// Old copies go after a few days, or when they take up a lot of room.
+fn clear_out(folder: &Path) {
+    const DAYS: u64 = 3;
+    const ROOM: u64 = 8 << 30;
+    let mut found: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok().filter(|m| m.is_file())?;
+            // Only what was put here.
+            let ours = |x: &std::ffi::OsStr| x == "mp4" || x == "wav" || x == "part";
+            e.path().extension().filter(|x| ours(x))?;
+            Some((meta.modified().ok()?.elapsed().ok()?, meta.len(), e.path()))
+        })
+        .collect();
+    found.sort();
+    let mut total = 0;
+    for (age, size, path) in found {
+        total += size;
+        if age.as_secs() > DAYS * 24 * 3600 || total > ROOM {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Gets FFmpeg if it is not here, and has it look at the file. Also returns how
+/// much of the work that was.
+fn begin(path: &Path, progress: Progress) -> Result<(PathBuf, Probe, f64), String> {
+    let (tool, start) = match tool() {
+        Some(tool) => (tool, 0.0),
+        None => (get_tool(&mut |done| progress(done * 0.3))?, 0.3),
+    };
+    let mut look = command(&tool);
+    input(&mut look, path);
+    let said = look
+        .output()
+        .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
+    let probe = Probe::read(&String::from_utf8_lossy(&said.stderr));
+    Ok((tool, probe, start))
+}
+
 pub(super) fn convert(
     path: &Path,
     id: &'static str,
@@ -696,34 +788,38 @@ pub(super) fn convert(
     progress: Progress,
 ) -> Result<(), String> {
     let path = std::path::absolute(path).map_err(unsaved)?;
-    let (tool, start) = match tool() {
-        Some(tool) => (tool, 0.0),
-        None => {
-            let tool = get_tool(&mut |done| progress(done * 0.3))?;
-            (tool, 0.3)
-        }
-    };
-    let mut look = command(&tool);
-    input(&mut look, &path);
-    let said = look
-        .output()
-        .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
-    let probe = Probe::read(&String::from_utf8_lossy(&said.stderr));
+    let (tool, probe, start) = begin(&path, progress)?;
     let place = out.place("");
+    attempt(&tool, &path, id, &probe, &place, &|a| a, &mut |done| {
+        progress(start + (1.0 - start) * done)
+    })
+}
+
+/// Converts with what fits taken over as it is, or else all of it encoded.
+/// `adjust` has the last word on what FFmpeg is told.
+fn attempt(
+    tool: &Path,
+    path: &Path,
+    id: &str,
+    probe: &Probe,
+    place: &Path,
+    adjust: &dyn Fn(Vec<String>) -> Vec<String>,
+    progress: Progress,
+) -> Result<(), String> {
     let mut first = None;
     // Not every stream that should fit as it is does.
     for copy in [true, false] {
-        let arguments = arguments(id, &probe, copy)?;
-        let mut run = command(&tool);
+        let arguments = adjust(arguments(id, probe, copy)?);
+        let mut run = command(tool);
         run.args(["-v", "error", "-y", "-progress", "pipe:1", "-nostats"]);
-        input(&mut run, &path);
-        run.args(arguments).arg(named(&place));
+        input(&mut run, path);
+        run.args(arguments).arg(named(place));
         let mut report = |seconds: f64| {
             let done = probe.seconds.map_or(0.0, |all| seconds / all.max(0.001));
-            progress(start + (1.0 - start) * done.clamp(0.0, 1.0))
+            progress(done.clamp(0.0, 1.0))
         };
         match follow(run, &mut report) {
-            Ok(()) if fs::metadata(&place).is_ok_and(|m| m.len() > 0) => return Ok(()),
+            Ok(()) if fs::metadata(place).is_ok_and(|m| m.len() > 0) => return Ok(()),
             Ok(()) => first = first.or(Some("FFmpeg made an empty file".to_string())),
             Err(e) if e == CANCELLED => return Err(e),
             Err(e) => first = first.or(Some(e)),

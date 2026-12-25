@@ -72,6 +72,9 @@ void ps_loader_set_fallback(const PsLoader *loader,
 /* width * height * 4 bytes of premultiplied pixels in the loader's order; copied. */
 PsImage *ps_image_new(uint32_t width, uint32_t height, const uint8_t *pixels);
 
+/* Why a file that failed to load is not shown, as a sentence for the user. Free
+   with ps_string_free. */
+char *ps_explain(const char *path);
 /* File details as lines of "label<TAB>value". Free with ps_string_free. */
 char *ps_info(const char *path);
 void ps_string_free(char *text);
@@ -93,6 +96,12 @@ char *ps_export_targets(const char *path);
 char *ps_export(const PsLoader *loader, const char *path, const char *id, const char *folder,
                 int32_t (*progress)(void *context, uint64_t done, uint64_t total),
                 void *context, int32_t *status);
+/* A copy, kept in the cache, of a video or sound that the system cannot play
+   itself. Status and progress as for ps_export. Blocks. */
+char *ps_playable(const char *path,
+                  int32_t (*progress)(void *context, uint64_t done, uint64_t total),
+                  void *context, int32_t *status);
+int64_t ps_playable_download(void); /* bytes to download first; -1 = cannot */
 /* How many are under way, and a way to stop them all before the app closes. */
 size_t ps_exporting(const PsLoader *loader);
 void ps_export_stop(const PsLoader *loader);

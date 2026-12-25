@@ -319,3 +319,34 @@ fn every_kind_is_offered_its_own_kind() {
     assert_eq!(ids(&file("a.xyzzy", &[0, 159, 146, 150]))[0], "zip");
     assert!(ids(&dir.path().join("gone.bin")).len() < 7);
 }
+
+#[test]
+fn a_video_nothing_plays_gets_a_copy_that_plays() {
+    let mut have = std::process::Command::new("ffmpeg");
+    have.args([
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=s=64x48:d=1",
+    ])
+    .args([
+        "-f", "lavfi", "-i", "sine=d=1", "-c:v", "libvpx", "-c:a", "libopus",
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("a.webm");
+    if !have.arg(&video).status().is_ok_and(|s| s.success()) {
+        return;
+    }
+    let made = periscope_core::playable(&video, &mut |_| true).unwrap();
+    assert!(made.extension().is_some_and(|e| e == "mp4"));
+    assert!(std::fs::metadata(&made).unwrap().len() > 1000);
+    // The second time it is there already, and asking to stop does nothing.
+    assert_eq!(
+        periscope_core::playable(&video, &mut |_| false).unwrap(),
+        made
+    );
+    std::fs::remove_file(made).unwrap();
+}

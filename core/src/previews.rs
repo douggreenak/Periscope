@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::decode::{failed, finish, Error, Image};
+use crate::decode::{failed, finish, told, Error, Image};
 
 const MAX_PICTURE: u64 = 64 * 1024 * 1024;
 
@@ -102,7 +102,7 @@ pub(crate) fn find(path: &Path, format: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn draw(path: &Path, format: &str) -> Result<Image, Error> {
-    let data = find(path, format).ok_or_else(|| failed("this file holds no preview"))?;
+    let data = find(path, format).ok_or_else(|| told("this file holds no preview"))?;
     if crate::metafile::svg(&data).is_some() {
         return crate::scene::metafile(&data, path);
     }

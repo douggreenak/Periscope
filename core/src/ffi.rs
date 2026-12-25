@@ -4,7 +4,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::Frame;
 
@@ -210,6 +210,21 @@ pub unsafe extern "C" fn ps_loader_free(loader: *mut Loader) {
     }
 }
 
+/// The last file that could not be read, and what was said of it.
+static FAILED: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+/// Why `path` is not shown, as a sentence for the user. Free with
+/// ps_string_free.
+#[no_mangle]
+pub unsafe extern "C" fn ps_explain(path: *const c_char) -> *mut c_char {
+    let Some(path) = to_path(path) else {
+        return ptr::null_mut();
+    };
+    let last = FAILED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let why = last.filter(|(of, _)| of == path).map(|(_, why)| why);
+    c_text(crate::explain(path, why.as_deref()))
+}
+
 /// Status: 0 = ok, 1 = unsupported (try the platform's decoder), 2 = failed.
 #[no_mangle]
 pub unsafe extern "C" fn ps_loader_load(
@@ -221,7 +236,10 @@ pub unsafe extern "C" fn ps_loader_load(
         (Some(loader), Some(path)) => match loader.load(path) {
             Ok(image) => (0, Box::into_raw(Box::new(PsImage(image)))),
             Err(Error::Unsupported) => (1, ptr::null_mut()),
-            Err(Error::Failed(_)) => (2, ptr::null_mut()),
+            Err(Error::Failed(why)) => {
+                *FAILED.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.into(), why));
+                (2, ptr::null_mut())
+            }
         },
         _ => (2, ptr::null_mut()),
     };
@@ -502,6 +520,37 @@ pub unsafe extern "C" fn ps_export(
         *status = code;
     }
     c_text(text)
+}
+
+/// A copy of a video or sound that this system can play. Status, progress and
+/// blocking as for `ps_export`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_playable(
+    path: *const c_char,
+    progress: PsProgress,
+    context: *mut c_void,
+    status: *mut i32,
+) -> *mut c_char {
+    let result = match to_path(path) {
+        Some(path) => crate::playable(path, &mut |done| {
+            progress.is_none_or(|report| report(context, (done * 1000.0) as u64, 1000) != 0)
+        }),
+        None => Err("nothing to play".to_string()),
+    };
+    let (code, text) = match result {
+        Ok(path) => (0, path.to_string_lossy().into_owned()),
+        Err(e) => (2, e),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    c_text(text)
+}
+
+/// Bytes `ps_playable` downloads the first time: 0 if none, -1 if it cannot.
+#[no_mangle]
+pub extern "C" fn ps_playable_download() -> i64 {
+    crate::playable_download().map_or(-1, |size| size as i64)
 }
 
 /// How many exports are under way.

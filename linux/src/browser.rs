@@ -66,6 +66,8 @@ impl Browser {
             Some(factory(&queue, 96, 64, false)),
         );
         strip_list.set_orientation(gtk::Orientation::Horizontal);
+        // The arrow keys go from file to file wherever the focus is.
+        strip_list.set_can_focus(false);
         strip_list.set_single_click_activate(true);
         strip_list.add_css_class("navigation-sidebar");
         strip_list.connect_activate(move |_, position| chosen(position as usize));
@@ -199,14 +201,13 @@ fn reveal<W: IsA<gtk::Widget>>(list: &W, at: u32, scroll: impl Fn(&W, u32) + 'st
     });
 }
 
-fn icon(kind: MediaKind) -> &'static str {
-    match kind {
-        MediaKind::Image => "image-x-generic-symbolic",
-        MediaKind::Video => "video-x-generic-symbolic",
-        MediaKind::Audio => "audio-x-generic-symbolic",
-        MediaKind::Text => "text-x-generic-symbolic",
-        MediaKind::Folder => "folder-symbolic",
+/// The icon file managers have for a file of this name.
+pub fn file_icon(path: &Path) -> Option<gio::Icon> {
+    if kind_of(path) == MediaKind::Folder {
+        return Some(gio::ThemedIcon::new("folder").upcast());
     }
+    let (kind, _) = gio::content_type_guess(path.file_name().map(Path::new), None::<&[u8]>);
+    Some(gio::content_type_get_icon(&kind))
 }
 
 fn factory(queue: &Arc<Queue>, width: i32, height: i32, named: bool) -> gtk::SignalListItemFactory {
@@ -253,7 +254,11 @@ fn factory(queue: &Arc<Queue>, width: i32, height: i32, named: bool) -> gtk::Sig
             // The row of thumbnails names only what a picture does not show.
             label.set_visible(named || kind != MediaKind::Image);
         }
-        image.set_icon_name(Some(icon(kind)));
+        // Icons are drawn for these sizes; a thumbnail takes all the room.
+        image.set_pixel_size(if height > 100 { 96 } else { 48 });
+        image.set_from_gicon(
+            &file_icon(&path).unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic").upcast()),
+        );
         if !matches!(kind, MediaKind::Image | MediaKind::Video) {
             let mut jobs = queue.jobs.lock().unwrap();
             jobs.retain(|j| j.target.upgrade().is_some_and(|t| t != image));
@@ -305,6 +310,7 @@ fn worker(queue: &Queue, loader: &Loader) {
             // The widget may have been reused for another file meanwhile.
             if let Some(image) = target.upgrade() {
                 if image.widget_name() == wanted {
+                    image.set_pixel_size(image.height_request());
                     image.set_paintable(Some(&texture(&picture, 0)));
                 }
             }

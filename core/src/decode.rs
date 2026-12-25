@@ -33,8 +33,39 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What went wrong in a library's words, which mean nothing to who is looking at
+/// the file. With `PERISCOPE_TIMING` set they are written out.
 pub(crate) fn failed(e: impl fmt::Display) -> Error {
-    Error::Failed(e.to_string())
+    if std::env::var_os("PERISCOPE_TIMING").is_some() {
+        eprintln!("decoding failed: {e}");
+    }
+    told("the file is damaged, or is not the kind that its name says")
+}
+
+/// What went wrong in our own words.
+pub(crate) fn told(why: impl fmt::Display) -> Error {
+    Error::Failed(why.to_string())
+}
+
+/// Why a file is not shown, as a sentence for the user. `why` is what decoding
+/// it said, if anything.
+pub fn explain(path: &Path, why: Option<&str>) -> String {
+    use std::io::ErrorKind;
+    let trouble = match File::open(path).and_then(|f| f.metadata()) {
+        Ok(meta) if meta.len() == 0 => Some("the file is empty"),
+        Ok(_) => None,
+        Err(e) => Some(match e.kind() {
+            ErrorKind::NotFound => "the file is not there any more",
+            ErrorKind::PermissionDenied => "you are not allowed to open this file",
+            _ => "the file could not be read",
+        }),
+    };
+    let why = trouble
+        .or(why.filter(|w| !w.is_empty()))
+        .unwrap_or("nothing here can read this kind of file");
+    let mut letters = why.trim_end_matches('.').chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), letters.as_str())
 }
 
 #[derive(Clone)]
@@ -68,7 +99,7 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
     })?;
     // Some damaged files parse cleanly into nothing at all.
     if picture.width == 0 || picture.height == 0 {
-        return Err(failed("the picture is empty"));
+        return Err(told("the picture is empty"));
     }
     Ok(picture)
 }
@@ -156,7 +187,7 @@ fn bare_bitmap(path: &Path) -> Result<Image, Error> {
     let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(data)
         .map_err(unsupported_or_failed)?;
     if oversized(&decoder) {
-        return Err(failed("too large"));
+        return Err(told("too large"));
     }
     let picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
     Ok(finish(picture, None))
@@ -173,7 +204,7 @@ fn farbfeld(path: &Path) -> Result<Image, Error> {
     let samples = &data[16..];
     let wanted = u64::from(width) * u64::from(height) * 8;
     if (samples.len() as u64) < wanted {
-        return Err(failed("the file is cut short"));
+        return Err(told("the file is cut short"));
     }
     let samples = &samples[..wanted as usize];
     let mut pixels = vec![0; samples.len() / 2];
@@ -360,7 +391,7 @@ pub(crate) fn still<R: std::io::BufRead + std::io::Seek>(
 
     // The limits above do not cover the buffer for the finished picture.
     if oversized(&decoder) {
-        return Err(failed("too large"));
+        return Err(told("too large"));
     }
     let picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
     let mut picture = finish(picture, icc.as_deref());
@@ -537,7 +568,7 @@ fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
     // header can claim to be billions of pixels. Refuse before allocating.
     let fits = |(width, height): (u32, u32)| {
         if width as u64 * height as u64 * 4 > MAX_FRAME_BYTES {
-            Err(failed("the animation is too large"))
+            Err(told("the animation is too large"))
         } else {
             Ok(())
         }
@@ -600,7 +631,7 @@ fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
         });
     }
     if out.frames.is_empty() {
-        return Err(failed("the file has no frames"));
+        return Err(told("the file has no frames"));
     }
     if out.frames.len() == 1 {
         out.frames[0].delay_ms = 0;
@@ -634,7 +665,7 @@ pub(crate) fn svg_from(data: &[u8], path: &Path) -> Result<Image, Error> {
     let scale = long.clamp(2048.0, 8192.0) / long;
     let width = (size.width() * scale).round().max(1.0) as u32;
     let height = (size.height() * scale).round().max(1.0) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| failed("too large"))?;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| told("too large"))?;
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
@@ -720,7 +751,7 @@ fn jxl(path: &Path) -> Result<Image, Error> {
     let file = BufReader::new(File::open(path).map_err(failed)?);
     let mut decoder = jxl_oxide::integration::JxlDecoder::new(file).map_err(failed)?;
     if oversized(&decoder) {
-        return Err(failed("too large"));
+        return Err(told("too large"));
     }
     let icc = decoder.icc_profile().ok().flatten();
     let picture = DynamicImage::from_decoder(decoder).map_err(failed)?;

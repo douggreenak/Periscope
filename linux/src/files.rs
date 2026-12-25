@@ -771,12 +771,48 @@ pub fn menu() -> gio::Menu {
 /// Pops up the menu where `widget` was clicked.
 pub fn pop_up(viewer: &Rc<Viewer>, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) {
     if viewer.current().is_none() {
-        return;
+        return pop_up_for_folder(viewer, widget, x, y);
     }
+    show_menu(viewer, &menu(), widget, x, y);
+}
+
+/// Where no file is: what can be done with the folder.
+pub fn pop_up_for_folder(viewer: &Rc<Viewer>, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) {
+    let menu = gio::Menu::new();
+    let section = |items: &[(&str, &str)]| {
+        let section = gio::Menu::new();
+        for (label, action) in items {
+            section.append(Some(label), Some(&format!("win.{action}")));
+        }
+        menu.append_section(None, &section);
+    };
+    section(&[("Open File…", "open"), ("Open Folder…", "open-folder")]);
+    if viewer.directory().is_some() {
+        section(&[
+            ("Paste", "paste"),
+            ("New Folder…", "new-folder"),
+            ("Undo", "undo"),
+        ]);
+        section(&[
+            ("Folder Above", "up"),
+            ("Photos and Videos Only", "media-only"),
+            ("Hidden Files", "hidden"),
+        ]);
+    }
+    show_menu(viewer, &menu, widget, x, y);
+}
+
+fn show_menu(
+    viewer: &Rc<Viewer>,
+    menu: &gio::Menu,
+    widget: &impl IsA<gtk::Widget>,
+    x: f64,
+    y: f64,
+) {
     let parent = &viewer.toasts;
     let at = gtk::graphene::Point::new(x as f32, y as f32);
     let at = widget.as_ref().compute_point(parent, &at).unwrap_or(at);
-    let popover = gtk::PopoverMenu::from_model(Some(&menu()));
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
     popover.set_parent(parent);
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
@@ -792,6 +828,14 @@ pub fn pop_up(viewer: &Rc<Viewer>, widget: &impl IsA<gtk::Widget>, x: f64, y: f6
         glib::idle_add_local_once(move || p.unparent());
     });
     popover.popup();
+    // Its first height leaves out the lines between the sections, and would cut
+    // off the last item.
+    let p = popover.clone();
+    popover.add_tick_callback(move |_, _| {
+        p.queue_resize();
+        p.present();
+        glib::ControlFlow::Break
+    });
 }
 
 /// Paths still there out of those that were highlighted.

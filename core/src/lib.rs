@@ -39,8 +39,8 @@ mod text;
 mod tiffs;
 mod update;
 
-pub use decode::{decode, Error, Frame, Image};
-pub use export::{export, targets, Progress, Target};
+pub use decode::{decode, explain, Error, Frame, Image};
+pub use export::{export, playable, playable_download, targets, Progress, Target};
 pub use folder::{kind_of, natural_cmp, show_hidden, Folder, MediaKind, Sort};
 pub use groups::{Group, GROUPS};
 pub use info::info;

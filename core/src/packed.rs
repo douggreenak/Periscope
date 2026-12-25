@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::io::{Cursor, Read};
 
 use crate::bytes::Bytes;
-use crate::decode::{failed, Error};
+use crate::decode::{failed, told, Error};
 use crate::mesh::Point;
 use crate::models::{multiply, single, transform, Drawing, Matrix, UNMOVED};
 use crate::packages::lz4_block;
@@ -246,7 +246,7 @@ struct Property {
 
 pub(crate) fn alembic(d: &[u8]) -> Option<Result<Drawing, Error>> {
     if d.starts_with(b"\x89HDF") {
-        return Some(Err(failed(
+        return Some(Err(told(
             "this Alembic file is of the older kind, stored as HDF5, which Periscope cannot draw",
         )));
     }
@@ -752,7 +752,7 @@ pub(crate) fn any_usd(d: &[u8]) -> Result<Drawing, Error> {
                 return any_usd(&inner);
             }
         }
-        return Err(failed("there is no scene in it"));
+        return Err(told("there is no scene in it"));
     }
     usd(d)
 }

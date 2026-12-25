@@ -211,6 +211,22 @@ fn path_ends(path: &Path, end: &str) -> bool {
     path.to_string_lossy().to_ascii_lowercase().ends_with(end)
 }
 
+/// A copy of a video or sound that this system can play, when it cannot play
+/// the file itself. Quick if only the wrapping is strange. Blocks.
+pub fn playable(path: &Path, progress: Progress) -> Result<PathBuf, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        media::playable(path, progress)
+    }))
+    .unwrap_or_else(|_| Err("the converter crashed".to_string()))
+    .map_err(|why| sentence(&why))
+}
+
+/// Bytes [`playable`] has to download the first time: zero if none, `None` if
+/// there is nothing for this computer.
+pub fn playable_download() -> Option<u64> {
+    Some(media::to_download()).filter(|size| *size != u64::MAX)
+}
+
 /// Saves `path` as the format `id`, one of [`targets`], in `folder`. Returns
 /// the new file, or a new folder when there are several. Blocks.
 pub fn export(

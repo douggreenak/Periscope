@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,19 +19,75 @@ use crate::update;
 /// How far to read ahead, in the direction of travel and behind.
 const PICTURES_AHEAD: isize = 3;
 const PICTURES_BEHIND: isize = 1;
-/// Screen-sized pictures made ready for flipping.
 /// How near the bottom of the screen brings up the thumbnail row.
 const REVEAL: i32 = 110;
+/// Screen-sized pictures made ready for flipping.
 const FLIP_AHEAD: isize = 24;
 const FLIP_BEHIND: isize = 4;
 /// How long flipping must pause before full decodes and videos start.
 const FLIP_PAUSE: Duration = Duration::from_millis(150);
+/// A file that takes longer than this to open gets a spinner.
+const PATIENCE: Duration = Duration::from_millis(400);
 /// How long a slideshow shows each picture.
 const SLIDE: Duration = Duration::from_secs(4);
 /// The long side of a drawn PDF page.
 const PAGE: u32 = 2400;
 /// Changes to a folder often come in bursts; wait for them to settle.
 const SETTLE: Duration = Duration::from_millis(300);
+
+const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Looking Around",
+        &[
+            ("← →", "Previous and next file"),
+            ("Home, End", "First and last file"),
+            ("G", "All files as a grid"),
+            ("Enter", "Open a folder"),
+            ("Alt+↑", "Folder above"),
+            ("Alt+←, Alt+→", "Back and forward"),
+            ("Alt+Home", "Home folder"),
+            ("Ctrl+O, Ctrl+Shift+O", "Open a file or a folder"),
+            ("Ctrl+L", "Go to a folder by its path"),
+            ("Ctrl+F, F3", "Find by name, find next"),
+        ],
+    ),
+    (
+        "Viewing",
+        &[
+            ("+ −, mouse wheel", "Zoom"),
+            ("0, 1", "Fit the window, actual size"),
+            ("R, Shift+R", "Rotate right and left"),
+            ("F", "Full screen"),
+            ("S", "Slideshow"),
+            ("Page Up, Page Down", "Turn pages"),
+            ("I", "Details"),
+            ("T", "Row of thumbnails"),
+        ],
+    ),
+    (
+        "Video and Sound",
+        &[
+            ("Space", "Play or pause"),
+            ("Shift+← →", "Skip 5 seconds"),
+            ("M, L", "Mute, repeat"),
+        ],
+    ),
+    (
+        "Files",
+        &[
+            ("Ctrl+Enter", "Open in the default program"),
+            ("Ctrl+E", "Export to another format"),
+            ("Ctrl+X, Ctrl+C, Ctrl+V", "Cut, copy, paste"),
+            ("Ctrl+Shift+C", "Copy the path"),
+            ("Ctrl+D, F2", "Duplicate, rename"),
+            ("Ctrl+Shift+N", "New folder"),
+            ("Delete, Shift+Delete", "Move to Trash, delete for good"),
+            ("Ctrl+Z, Ctrl+Shift+Z", "Undo, redo"),
+            ("Ctrl+H, F5", "Hidden files, list again"),
+            ("Ctrl+,", "Preferences"),
+        ],
+    ),
+];
 
 pub struct Viewer {
     pub window: adw::ApplicationWindow,
@@ -39,8 +96,14 @@ pub struct Viewer {
     canvas: Canvas,
     video: gtk::Video,
     audio: gtk::MediaControls,
-    /// Opens the folder being looked at.
-    enter: gtk::Button,
+    /// What can be done about the file, below its name or what is wrong.
+    choices: gtk::Box,
+    progress: gtk::ProgressBar,
+    /// Set to stop making a copy of a video that can be played.
+    converting: RefCell<Option<Arc<AtomicBool>>>,
+    spinner: gtk::Spinner,
+    /// Which change of picture is done waiting.
+    ready: Cell<u64>,
     text: gtk::TextView,
     /// The page buttons of a PDF.
     pager: gtk::Box,
@@ -107,7 +170,7 @@ impl Viewer {
         };
         header.pack_start(&button(
             "document-open-symbolic",
-            "Open (Ctrl+O)",
+            "Open File (Ctrl+O)",
             "win.open",
         ));
         header.pack_start(&button(
@@ -117,7 +180,8 @@ impl Viewer {
         ));
         header.pack_start(&button("go-next-symbolic", "Next (→)", "win.next"));
         header.pack_start(&button("view-grid-symbolic", "Grid (G)", "win.grid"));
-        header.pack_start(&button("go-up-symbolic", "Folder Above (Alt+↑)", "win.up"));
+        let up = button("go-up-symbolic", "Folder Above (Alt+↑)", "win.up");
+        header.pack_start(&up);
 
         let section = |items: &[(&str, &str)]| {
             let section = gio::Menu::new();
@@ -130,17 +194,34 @@ impl Viewer {
         menu.append_section(
             None,
             &section(&[
-                ("Fit to Window", "win.fit"),
-                ("Actual Size", "win.actual-size"),
-                ("Full Screen", "win.fullscreen"),
-                ("Slideshow", "win.slideshow"),
+                ("Open File…", "win.open"),
+                ("Open Folder…", "win.open-folder"),
             ]),
         );
         menu.append_section(
             None,
             &section(&[
-                ("Thumbnails", "win.thumbnails"),
-                ("Details", "win.details"),
+                ("Full Screen", "win.fullscreen"),
+                ("Slideshow", "win.slideshow"),
+            ]),
+        );
+        let zoom = section(&[
+            ("Zoom In", "win.zoom-in"),
+            ("Zoom Out", "win.zoom-out"),
+            ("Fit to Window", "win.fit"),
+            ("Actual Size", "win.actual-size"),
+        ]);
+        let showing = gio::Menu::new();
+        showing.append_section(
+            None,
+            &section(&[
+                ("Row of Thumbnails", "win.thumbnails"),
+                ("Details", "win.details-shown"),
+            ]),
+        );
+        showing.append_section(
+            None,
+            &section(&[
                 ("Photos and Videos Only", "win.media-only"),
                 ("Hidden Files", "win.hidden"),
             ]),
@@ -155,14 +236,17 @@ impl Viewer {
             ]),
         );
         sorting.append_section(None, &section(&[("Reverse Order", "win.descending")]));
-        menu.append_submenu(Some("Sort By"), &sorting);
+        let looks = gio::Menu::new();
+        looks.append_submenu(Some("Zoom"), &zoom);
+        looks.append_submenu(Some("Show"), &showing);
+        looks.append_submenu(Some("Sort By"), &sorting);
+        menu.append_section(None, &looks);
         menu.append_section(
             None,
             &section(&[
                 ("Go to Folder…", "win.go-to"),
                 ("Find…", "win.find"),
                 ("New Folder…", "win.new-folder"),
-                ("Paste", "win.paste"),
             ]),
         );
         menu.append_section(
@@ -171,6 +255,7 @@ impl Viewer {
                 ("Check for Updates…", "win.update"),
                 ("Preferences", "win.preferences"),
                 ("Keyboard Shortcuts", "win.shortcuts"),
+                ("About Periscope", "win.about"),
             ]),
         );
         let menu_button = gtk::MenuButton::new();
@@ -178,31 +263,30 @@ impl Viewer {
         menu_button.set_tooltip_text(Some("Menu"));
         menu_button.set_menu_model(Some(&menu));
         header.pack_end(&menu_button);
-        header.pack_end(&button(
+        let full = button(
             "view-fullscreen-symbolic",
             "Full Screen (F)",
             "win.fullscreen",
-        ));
-        header.pack_end(&button(
-            "document-save-as-symbolic",
-            "Export (Ctrl+E)",
-            "win.export",
-        ));
-        header.pack_end(&button(
-            "send-to-symbolic",
-            "Open in Default Program (Ctrl+Enter)",
-            "win.open-default",
-        ));
+        );
+        header.pack_end(&full);
         header.pack_end(&button(
             "user-trash-symbolic",
             "Move to Trash (Del)",
             "win.trash",
         ));
         header.pack_end(&button(
-            "object-rotate-right-symbolic",
-            "Rotate (R)",
-            "win.rotate",
+            "document-save-as-symbolic",
+            "Export to Another Format (Ctrl+E)",
+            "win.export",
         ));
+        let default = button(
+            "send-to-symbolic",
+            "Open in Default Program (Ctrl+Enter)",
+            "win.open-default",
+        );
+        header.pack_end(&default);
+        let rotate = button("object-rotate-right-symbolic", "Rotate (R)", "win.rotate");
+        header.pack_end(&rotate);
 
         let canvas = Canvas::default();
         let video = gtk::Video::new();
@@ -213,13 +297,16 @@ impl Viewer {
         let audio = gtk::MediaControls::new(gtk::MediaStream::NONE);
         audio.set_width_request(420);
         audio.set_halign(gtk::Align::Center);
-        let enter = gtk::Button::with_label("Open");
-        enter.add_css_class("pill");
-        enter.set_halign(gtk::Align::Center);
-        enter.set_action_name(Some("win.enter"));
-        let below = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let choices = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        choices.set_halign(gtk::Align::Center);
+        let progress = gtk::ProgressBar::new();
+        progress.set_width_request(320);
+        progress.set_halign(gtk::Align::Center);
+        progress.set_visible(false);
+        let below = gtk::Box::new(gtk::Orientation::Vertical, 18);
         below.append(&audio);
-        below.append(&enter);
+        below.append(&progress);
+        below.append(&choices);
         status.set_child(Some(&below));
         let text = gtk::TextView::new();
         text.set_editable(false);
@@ -261,6 +348,13 @@ impl Viewer {
         let paged = gtk::Overlay::new();
         paged.set_child(Some(&stack));
         paged.add_overlay(&pager);
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(48, 48);
+        spinner.set_halign(gtk::Align::Center);
+        spinner.set_valign(gtk::Align::Center);
+        spinner.set_can_target(false);
+        spinner.set_visible(false);
+        paged.add_overlay(&spinner);
         toasts.set_child(Some(&paged));
 
         let details = adw::PreferencesPage::new();
@@ -310,7 +404,20 @@ impl Viewer {
             .maximized(settings.maximized)
             .title("Periscope")
             .content(&view)
+            .width_request(360)
+            .height_request(294)
             .build();
+        // A narrow window keeps the buttons that have no quick way around them.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            680.0,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        for spare in [&rotate, &default, &up, &full] {
+            narrow.add_setter(spare, "visible", Some(&false.to_value()));
+        }
+        window.add_breakpoint(narrow);
         // In full screen the picture has it all; the thumbnail row slides over
         // it while the pointer is near the bottom.
         let motion = gtk::EventControllerMotion::new();
@@ -349,7 +456,11 @@ impl Viewer {
             canvas,
             video,
             audio,
-            enter,
+            choices,
+            progress,
+            converting: RefCell::default(),
+            spinner,
+            ready: Cell::new(0),
             text,
             pager,
             page_label,
@@ -508,13 +619,19 @@ impl Viewer {
                     self.update_title();
                 } else {
                     self.show();
-                    if path.is_dir() {
-                        self.status.set_title("Empty Folder");
-                        self.set_action_enabled("up", true);
-                    }
                 }
             }
-            Err(e) => self.toast(&format!("Cannot open: {e}")),
+            Err(e) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                let name = name.to_string_lossy();
+                self.toast(&match e.kind() {
+                    std::io::ErrorKind::NotFound => format!("{name} is not there any more"),
+                    std::io::ErrorKind::PermissionDenied => {
+                        format!("You are not allowed to open {name}")
+                    }
+                    _ => format!("Cannot open {name}: {e}"),
+                });
+            }
         }
     }
 
@@ -709,6 +826,7 @@ impl Viewer {
         self.stop_slideshow();
         self.stop_video();
         self.close_scene();
+        self.done_waiting();
         self.loader.read_ahead([]);
         self.browser.strip.set_visible(false);
         self.stack.set_visible_child_name("grid");
@@ -760,7 +878,8 @@ impl Viewer {
                 return glib::ControlFlow::Break;
             };
             // A video plays to its end before the show moves on.
-            let playing = v.media().is_some_and(|s| s.is_playing());
+            let playing =
+                v.media().is_some_and(|s| s.is_playing()) || v.converting.borrow().is_some();
             if !playing {
                 v.step(1);
             }
@@ -828,48 +947,18 @@ impl Viewer {
     }
 
     fn show_shortcuts(&self) {
-        let group = adw::PreferencesGroup::new();
-        for (keys, what) in [
-            ("← →", "Previous, next"),
-            ("Home, End", "First, last"),
-            ("G", "Grid of thumbnails"),
-            ("Enter", "Open folder"),
-            ("Page Up, Page Down", "Turn PDF pages"),
-            ("+ −, mouse wheel", "Zoom"),
-            ("0, 1", "Fit window, actual size"),
-            ("R, Shift+R", "Rotate"),
-            ("F", "Full screen"),
-            ("S", "Slideshow"),
-            ("T, I", "Thumbnails, details"),
-            ("Space", "Play or pause, or next picture"),
-            ("Shift+← →", "Skip 5 seconds of video"),
-            ("M, L", "Mute, repeat video"),
-            ("Ctrl+O", "Open a file"),
-            ("Ctrl+Enter", "Open in the default program"),
-            ("Ctrl+X, Ctrl+C, Ctrl+V", "Cut, copy, paste"),
-            ("Ctrl+D, F2", "Duplicate, rename"),
-            ("Delete, Shift+Delete", "Move to Trash, delete for good"),
-            ("Ctrl+Z, Ctrl+Shift+Z", "Undo, redo"),
-            ("Ctrl+Shift+N", "New folder"),
-            ("Alt+←, Alt+→", "Back, forward"),
-            ("Alt+↑, Alt+Home", "Folder above, home folder"),
-            ("Ctrl+L", "Go to a folder by its path"),
-            ("Ctrl+F, F3", "Find by name, find next"),
-            ("Ctrl+H, F5", "Hidden files, list again"),
-            ("Ctrl+Shift+C", "Copy the path"),
-            ("Alt+Enter", "Details"),
-            ("Ctrl+,", "Preferences"),
-            ("Ctrl+E", "Export to another format"),
-        ] {
-            let row = adw::ActionRow::new();
-            row.set_title(what);
-            let label = gtk::Label::new(Some(keys));
-            label.add_css_class("dim-label");
-            row.add_suffix(&label);
-            group.add(&row);
-        }
         let page = adw::PreferencesPage::new();
-        page.add(&group);
+        for (title, keys) in SHORTCUTS {
+            let group = adw::PreferencesGroup::builder().title(*title).build();
+            for (keys, what) in *keys {
+                let row = adw::ActionRow::builder().title(*what).build();
+                let label = gtk::Label::new(Some(keys));
+                label.add_css_class("dim-label");
+                row.add_suffix(&label);
+                group.add(&row);
+            }
+            page.add(&group);
+        }
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&page));
@@ -926,31 +1015,136 @@ impl Viewer {
     /// A file without a picture: its icon and name.
     fn show_card(&self, icon: &str, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.set_status(icon, &name, "");
+        // The colourful icon that file managers have for it.
+        if let Some(icon) = crate::browser::file_icon(path) {
+            let theme = gtk::IconTheme::for_display(&WidgetExt::display(&self.window));
+            let icon = theme.lookup_by_gicon(
+                &icon,
+                128,
+                self.window.scale_factor(),
+                gtk::TextDirection::None,
+                gtk::IconLookupFlags::empty(),
+            );
+            self.status.set_paintable(Some(&icon));
+        }
+        if path.is_dir() {
+            self.offer(&[("Open Folder", "win.enter")]);
+        }
+    }
+
+    /// A page of an icon, a title and some words, with nothing to press yet.
+    fn set_status(&self, icon: &str, title: &str, words: &str) {
+        self.status.set_paintable(gdk::Paintable::NONE);
         self.status.set_icon_name(Some(icon));
-        self.status.set_title(&glib::markup_escape_text(&name));
-        self.status.set_description(None);
+        self.status.set_title(&glib::markup_escape_text(title));
+        let words = glib::markup_escape_text(words);
+        self.status
+            .set_description(Some(&*words).filter(|w| !w.is_empty()));
         self.audio.set_visible(false);
-        self.enter.set_visible(path.is_dir());
+        self.progress.set_visible(false);
+        self.offer(&[]);
         self.stack.set_visible_child_name("status");
     }
 
+    /// Buttons below a page's words, the first being the likeliest.
+    fn offer(&self, choices: &[(&str, &str)]) {
+        while let Some(old) = self.choices.first_child() {
+            self.choices.remove(&old);
+        }
+        for (i, (label, action)) in choices.iter().enumerate() {
+            let b = gtk::Button::with_label(label);
+            b.add_css_class("pill");
+            if i == 0 {
+                b.add_css_class("suggested-action");
+            }
+            b.set_action_name(Some(action));
+            self.choices.append(&b);
+        }
+        self.choices.set_visible(!choices.is_empty());
+    }
+
+    /// Nothing is open yet, or there is nothing in the folder.
     fn show_empty(&self) {
-        self.audio.set_visible(false);
-        self.enter.set_visible(false);
-        self.status.set_icon_name(Some("image-x-generic-symbolic"));
-        self.status.set_title("No Picture Open");
-        self.status
-            .set_description(Some("Press Ctrl+O, or drop a file or folder here."));
-        self.stack.set_visible_child_name("status");
         self.title.set_title("Periscope");
         self.title.set_subtitle("");
+        self.window.set_title(Some("Periscope"));
         self.set_actions_enabled(false);
+        let Some(folder) = self.directory() else {
+            self.set_status(
+                "",
+                "Open Anything",
+                "Photos, videos, documents, 3D models and almost any other file. \
+                 Choose one, or drop it here.\n\nThe arrow keys then go through \
+                 everything in its folder.",
+            );
+            let icon = glib::Bytes::from_static(include_bytes!("../data/icon-256.png"));
+            if let Ok(icon) = gdk::Texture::from_bytes(&icon) {
+                self.status.set_paintable(Some(&icon));
+            }
+            self.offer(&[
+                ("Open File…", "win.open"),
+                ("Open Folder…", "win.open-folder"),
+            ]);
+            return;
+        };
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        self.title.set_title(&name.to_string_lossy());
+        self.set_action_enabled("up", true);
+        // It may only look empty.
+        if self.settings.borrow().media_only {
+            self.set_status(
+                "folder-pictures-symbolic",
+                "No Photos or Videos Here",
+                "Other files in this folder are not being shown.",
+            );
+            self.offer(&[
+                ("Show All Files", "win.media-only"),
+                ("Folder Above", "win.up"),
+            ]);
+        } else {
+            self.set_status("folder-symbolic", "Empty Folder", "");
+            self.offer(&[
+                ("Folder Above", "win.up"),
+                ("Open Folder…", "win.open-folder"),
+            ]);
+        }
+    }
+
+    /// Puts up a spinner if the current file is still not there in a while.
+    fn wait_for(self: &Rc<Self>, generation: u64) {
+        let viewer = Rc::downgrade(self);
+        glib::timeout_add_local_once(PATIENCE, move || {
+            let Some(v) = viewer.upgrade() else {
+                return;
+            };
+            if v.generation.get() == generation && v.ready.get() != generation && !v.in_grid() {
+                // Not over the file that was there before.
+                if v.stack.visible_child_name().as_deref() != Some("video") {
+                    v.canvas.show_picture(None);
+                    v.stack.set_visible_child_name("picture");
+                }
+                v.spinner.set_visible(true);
+                v.spinner.start();
+            }
+        });
+    }
+
+    fn done_waiting(&self) {
+        self.ready.set(self.generation.get());
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+        if let Some(stop) = self.converting.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
     }
 
     fn set_actions_enabled(&self, enabled: bool) {
         for name in [
             "previous",
             "next",
+            "zoom-in",
+            "zoom-out",
             "fit",
             "actual-size",
             "rotate",
@@ -996,26 +1190,86 @@ impl Viewer {
     }
 
     fn show_error(&self, why: &str) {
-        self.audio.set_visible(false);
-        self.enter.set_visible(false);
-        self.status.set_icon_name(Some("dialog-warning-symbolic"));
-        self.status.set_title("Cannot Show This File");
-        self.status
-            .set_description(Some(&glib::markup_escape_text(why)));
-        self.stack.set_visible_child_name("status");
+        self.done_waiting();
+        self.set_status("dialog-warning-symbolic", "Cannot Show This File", why);
+        self.offer(&[("Open in Default Program", "win.open-default")]);
     }
 
-    /// GStreamer's own words are for programmers.
-    fn show_unplayable(&self, why: &str) {
-        let what = if why.contains("plug-in") {
-            "GStreamer has no plug-in for this kind of file. Most are in the packages \
-             gstreamer1.0-libav, gstreamer1.0-plugins-bad and gstreamer1.0-plugins-ugly."
-        } else {
-            "GStreamer, which plays video and sound on this system, cannot play this file."
+    /// This system cannot play the file. FFmpeg can make a copy that it can.
+    fn show_unplayable(self: &Rc<Self>, converted: bool) {
+        self.stop_video();
+        self.done_waiting();
+        let download = periscope_core::playable_download();
+        match download {
+            Some(0) if !converted => return self.convert_to_play(),
+            Some(size) if !converted => {
+                self.set_status(
+                    "video-x-generic-symbolic",
+                    "This System Cannot Play It Yet",
+                    &format!(
+                        "Periscope can, with a converter that it downloads once ({} MB).",
+                        size.div_ceil(1_000_000)
+                    ),
+                );
+                self.offer(&[
+                    ("Download and Play", "win.convert-to-play"),
+                    ("Open in Default Program", "win.open-default"),
+                ]);
+            }
+            _ => self.show_error(
+                "This system lacks what it takes to play it. That is usually in the packages \
+                 gstreamer1.0-libav, gstreamer1.0-plugins-bad and gstreamer1.0-plugins-ugly.",
+            ),
+        }
+    }
+
+    /// Makes a copy of the video or sound that can be played, then plays it.
+    fn convert_to_play(self: &Rc<Self>) {
+        let Some(path) = self.current() else {
+            return;
         };
-        self.show_error(&format!(
-            "{what}\n\nExport may be able to save it in another format."
-        ));
+        let generation = self.generation.get();
+        self.done_waiting();
+        self.set_status(
+            "video-x-generic-symbolic",
+            "Getting This Ready to Play",
+            "This system cannot play it as it is, so Periscope is making a copy that it can. \
+             The file itself stays as it was.",
+        );
+        self.progress.set_fraction(0.0);
+        self.progress.set_visible(true);
+        self.offer(&[("Open in Default Program", "win.open-default")]);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.converting.replace(Some(stop.clone()));
+        let done = Arc::new(AtomicU64::new(0));
+        let (seen, bar) = (done.clone(), self.progress.clone());
+        let ticker = glib::timeout_add_local(Duration::from_millis(150), move || {
+            bar.set_fraction(seen.load(Ordering::Relaxed) as f64 / 1000.0);
+            glib::ControlFlow::Continue
+        });
+        let viewer = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let made = gio::spawn_blocking(move || {
+                periscope_core::playable(&path, &mut |part| {
+                    done.store((part * 1000.0) as u64, Ordering::Relaxed);
+                    !stop.load(Ordering::Relaxed)
+                })
+            })
+            .await
+            .unwrap_or_else(|_| Err("The converter crashed.".to_string()));
+            ticker.remove();
+            let Some(v) = viewer.upgrade() else {
+                return;
+            };
+            if v.generation.get() != generation || v.in_grid() {
+                return;
+            }
+            v.converting.take();
+            match made {
+                Ok(copy) => v.play_file(&copy, generation, true),
+                Err(why) => v.show_error(&why),
+            }
+        });
     }
 
     /// Puts the current file on screen: at once with whatever is ready, and in
@@ -1029,6 +1283,8 @@ impl Viewer {
         }
         self.stop_video();
         self.close_scene();
+        self.done_waiting();
+        self.ready.set(0);
         let thumbnails = self.settings.borrow().thumbnails;
         self.browser.strip.set_visible(thumbnails);
         // Nothing but the pictures coming up should compete with this one.
@@ -1046,6 +1302,10 @@ impl Viewer {
         self.read_ahead();
 
         let kind = kind_of(&path);
+        // The rest have a page of their own to look at meanwhile.
+        if matches!(kind, MediaKind::Image | MediaKind::Video) {
+            self.wait_for(generation);
+        }
         if kind == MediaKind::Video {
             self.canvas.show_picture(None);
             self.stack.set_visible_child_name("picture");
@@ -1105,6 +1365,7 @@ impl Viewer {
             return;
         }
         self.shown.set(generation);
+        self.done_waiting();
         self.canvas.show_preview(texture(&picture, 0));
         if !self.in_grid() {
             self.stack.set_visible_child_name("picture");
@@ -1118,10 +1379,9 @@ impl Viewer {
         };
         self.show_details();
         match kind_of(&path) {
-            MediaKind::Video => self.play(&path, generation),
-            MediaKind::Audio => self.play_audio(&path, generation),
+            MediaKind::Video | MediaKind::Audio => self.play_file(&path, generation, false),
             MediaKind::Text => self.show_text(path, generation),
-            MediaKind::Folder => {}
+            MediaKind::Folder => self.done_waiting(),
             MediaKind::Image => {
                 if Scene::is_for(&path) {
                     self.open_scene(path, generation);
@@ -1133,11 +1393,32 @@ impl Viewer {
         }
     }
 
-    fn play_audio(self: &Rc<Self>, path: &Path, generation: u64) {
-        let media = self.media_file(path, generation);
-        self.audio.set_media_stream(Some(&media));
-        self.audio.set_visible(true);
-        media.play();
+    /// Plays a video or sound, or a copy made because this system cannot play
+    /// the file itself.
+    fn play_file(self: &Rc<Self>, path: &Path, generation: u64, converted: bool) {
+        let Some(shown) = self.current() else {
+            return;
+        };
+        // GStreamer would take seconds to give up on these, saying nothing.
+        let hopeless = shown.extension().is_some_and(|e| {
+            let of = |x: &&str| e.eq_ignore_ascii_case(x);
+            ["rm", "rmvb", "ra", "dsf", "dff"].iter().any(of)
+        });
+        if hopeless && !converted {
+            return self.show_unplayable(false);
+        }
+        let media = self.media_file(path, generation, converted);
+        if kind_of(&shown) == MediaKind::Audio {
+            if converted {
+                self.show_card("audio-x-generic-symbolic", &shown);
+            }
+            self.audio.set_media_stream(Some(&media));
+            self.audio.set_visible(true);
+            media.play();
+        } else {
+            self.video.set_media_stream(Some(&media));
+            self.stack.set_visible_child_name("video");
+        }
         self.update_title();
     }
 
@@ -1154,6 +1435,7 @@ impl Viewer {
                 .set_text(&text.unwrap_or_default().replace('\0', ""));
             let start = viewer.text.buffer().start_iter();
             viewer.text.buffer().place_cursor(&start);
+            viewer.done_waiting();
             viewer.stack.set_visible_child_name("text");
             // Back to the top left, whatever the last file was scrolled to.
             for adjustment in [viewer.text.hadjustment(), viewer.text.vadjustment()] {
@@ -1247,6 +1529,7 @@ impl Viewer {
             viewer.drawing.set(false);
             if viewer.generation.get() == generation {
                 if let Ok(Ok(picture)) = drawn {
+                    viewer.done_waiting();
                     viewer.canvas.set_frame(texture(&Arc::new(picture), 0));
                     viewer.stack.set_visible_child_name("picture");
                 }
@@ -1305,45 +1588,55 @@ impl Viewer {
                     viewer.shown.set(generation);
                 }
                 Err(_) => {
-                    viewer.show_error("The decoder crashed.");
+                    viewer.show_error("Something went wrong while reading the file.");
                     viewer.shown.set(generation);
                 }
             }
         });
     }
 
-    fn media_file(self: &Rc<Self>, path: &Path, generation: u64) -> gtk::MediaFile {
+    fn media_file(
+        self: &Rc<Self>,
+        path: &Path,
+        generation: u64,
+        converted: bool,
+    ) -> gtk::MediaFile {
         let media = gtk::MediaFile::for_filename(path);
         let viewer = Rc::downgrade(self);
         media.connect_error_notify(move |m| {
-            if let (Some(v), Some(e)) = (viewer.upgrade(), m.error()) {
+            if let (Some(v), Some(_)) = (viewer.upgrade(), m.error()) {
                 if v.generation.get() == generation {
-                    v.show_unplayable(e.message());
+                    // Not while the player is still telling of it.
+                    glib::idle_add_local_once(move || {
+                        if v.generation.get() == generation {
+                            v.show_unplayable(converted);
+                        }
+                    });
+                }
+            }
+        });
+        let viewer = Rc::downgrade(self);
+        media.connect_prepared_notify(move |m| {
+            if let Some(v) = viewer.upgrade() {
+                if v.generation.get() == generation && m.is_prepared() {
+                    v.done_waiting();
                 }
             }
         });
         // GStreamer says nothing about some files it can do nothing with.
         let viewer = Rc::downgrade(self);
         let waiting = media.downgrade();
-        glib::timeout_add_local_once(Duration::from_secs(8), move || {
+        glib::timeout_add_local_once(Duration::from_secs(6), move || {
             let (Some(v), Some(m)) = (viewer.upgrade(), waiting.upgrade()) else {
                 return;
             };
             if v.generation.get() == generation && !m.is_prepared() && m.error().is_none() {
-                v.show_unplayable("");
-                m.clear();
+                v.show_unplayable(converted);
             }
         });
         media.set_muted(self.video_muted.get());
         media.set_loop(self.video_loop.get());
         media
-    }
-
-    fn play(self: &Rc<Self>, path: &Path, generation: u64) {
-        let media = self.media_file(path, generation);
-        self.video.set_media_stream(Some(&media));
-        self.stack.set_visible_child_name("video");
-        self.update_title();
     }
 
     /// Has the pictures coming up made ready, mostly in the direction of travel.
@@ -1413,7 +1706,17 @@ impl Viewer {
         let generation = self.generation.get();
         let viewer = self.clone();
         glib::spawn_future_local(async move {
-            let rows = gio::spawn_blocking(move || periscope_core::info(&path)).await;
+            let rows = gio::spawn_blocking(move || {
+                let mut rows = periscope_core::info(&path);
+                // What the system knows, in its own words.
+                let at = rows
+                    .iter()
+                    .take_while(|(label, _)| *label != "Size")
+                    .count();
+                rows.splice(at..at, system_info(&path));
+                rows
+            })
+            .await;
             if viewer.generation.get() != generation {
                 return;
             }
@@ -1437,6 +1740,7 @@ impl Viewer {
     fn present(self: &Rc<Self>, picture: Arc<Image>, generation: u64) {
         self.sharp.set(generation);
         self.shown.set(generation);
+        self.done_waiting();
         self.canvas.show_picture(Some(texture(&picture, 0)));
         if !self.in_grid() {
             self.stack.set_visible_child_name("picture");
@@ -1490,13 +1794,46 @@ impl Viewer {
     }
 
     fn choose_file(self: &Rc<Self>) {
-        let dialog = gtk::FileDialog::builder().title("Open").modal(true).build();
+        let dialog = self.chooser("Open File");
         let viewer = self.clone();
         dialog.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
             if let Some(path) = result.ok().and_then(|f| f.path()) {
                 viewer.open(&path);
             }
         });
+    }
+
+    fn choose_folder(self: &Rc<Self>) {
+        let dialog = self.chooser("Open Folder");
+        let viewer = self.clone();
+        dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            if let Some(path) = result.ok().and_then(|f| f.path()) {
+                viewer.open(&path);
+            }
+        });
+    }
+
+    /// Starts in the folder being viewed.
+    fn chooser(&self, title: &str) -> gtk::FileDialog {
+        let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+        if let Some(here) = self.directory() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(here)));
+        }
+        dialog
+    }
+
+    fn show_about(&self) {
+        let about = adw::AboutDialog::builder()
+            .application_name("Periscope")
+            .application_icon(crate::APP_ID)
+            .version(update::VERSION)
+            .developer_name("The Periscope project")
+            .comments("A fast viewer for every kind of file.")
+            .website("https://github.com/douggreenak/Periscope")
+            .issue_url("https://github.com/douggreenak/Periscope/issues")
+            .license_type(gtk::License::Gpl30)
+            .build();
+        about.present(Some(&self.window));
     }
 
     pub(crate) fn add_action(self: &Rc<Self>, name: &str, run: impl Fn(&Rc<Viewer>) + 'static) {
@@ -1512,6 +1849,9 @@ impl Viewer {
 
     fn add_actions(self: &Rc<Self>) {
         self.add_action("open", |v| v.choose_file());
+        self.add_action("open-folder", |v| v.choose_folder());
+        self.add_action("convert-to-play", |v| v.convert_to_play());
+        self.add_action("about", |v| v.show_about());
         self.add_action("previous", |v| v.step(-1));
         self.add_action("next", |v| v.step(1));
         self.add_action("up", |v| v.up());
@@ -1560,11 +1900,21 @@ impl Viewer {
         self.add_action("rotate", |v| v.canvas.rotate(true));
         self.add_action("rotate-back", |v| v.canvas.rotate(false));
         files::add_actions(self);
-        self.add_action("thumbnails", |v| {
-            let shown = !v.settings.borrow().thumbnails;
-            v.settings.borrow_mut().thumbnails = shown;
-            v.browser.strip.set_visible(shown && !v.in_grid());
+        let thumbnails = gio::SimpleAction::new_stateful(
+            "thumbnails",
+            None,
+            &self.settings.borrow().thumbnails.to_variant(),
+        );
+        let viewer = Rc::downgrade(self);
+        thumbnails.connect_activate(move |action, _| {
+            if let Some(v) = viewer.upgrade() {
+                let shown = !v.settings.borrow().thumbnails;
+                action.set_state(&shown.to_variant());
+                v.settings.borrow_mut().thumbnails = shown;
+                v.browser.strip.set_visible(shown && !v.in_grid());
+            }
         });
+        self.window.add_action(&thumbnails);
         self.add_action("grid", |v| v.toggle_grid());
         self.add_action("slideshow", |v| v.toggle_slideshow());
         self.add_action("rename", |v| v.rename());
@@ -1655,8 +2005,16 @@ impl Viewer {
         self.window.add_action(&automatic);
         update::check_soon(self);
         self.add_action("details", |v| {
-            v.split.set_show_sidebar(!v.split.shows_sidebar());
-            v.show_details();
+            v.split.set_show_sidebar(!v.split.shows_sidebar())
+        });
+        // The same with a tick in the menu.
+        let shown = gio::PropertyAction::new("details-shown", &self.split, "show-sidebar");
+        self.window.add_action(&shown);
+        let viewer = Rc::downgrade(self);
+        self.split.connect_show_sidebar_notify(move |_| {
+            if let Some(v) = viewer.upgrade() {
+                v.show_details();
+            }
         });
         self.add_action("export", export::open);
         self.add_action("fullscreen", |v| {
@@ -1718,6 +2076,7 @@ impl Viewer {
                 Key::F5 => "reload",
                 Key::comma if ctrl => "preferences",
                 Key::o if ctrl => "open",
+                Key::O if ctrl => "open-folder",
                 Key::e if ctrl => "export",
                 Key::Delete if shift => "delete",
                 Key::Menu => {
@@ -1861,6 +2220,9 @@ impl Viewer {
                 };
                 click.set_state(gtk::EventSequenceState::Claimed);
                 let Some(file) = Browser::file_at(&list, x, y) else {
+                    if v.in_grid() {
+                        files::pop_up_for_folder(&v, &list, x, y);
+                    }
                     return;
                 };
                 let at = v.files.borrow().iter().position(|f| *f == file);
@@ -1907,13 +2269,39 @@ impl Viewer {
     }
 }
 
+/// The kind of file, when it was changed and where it is.
+fn system_info(path: &Path) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    if let Ok(about) = gio::File::for_path(path).query_info(
+        "standard::content-type,time::modified",
+        gio::FileQueryInfoFlags::NONE,
+        gio::Cancellable::NONE,
+    ) {
+        if let Some(kind) = about.content_type() {
+            rows.push(("Kind", gio::content_type_get_description(&kind).to_string()));
+        }
+        let changed = about
+            .modification_date_time()
+            .and_then(|t| t.to_local().ok());
+        if let Some(changed) = changed.and_then(|t| t.format("%x %R").ok()) {
+            rows.push(("Changed", changed.to_string()));
+        }
+    }
+    if let Some(folder) = path.parent() {
+        rows.push(("Folder", folder.to_string_lossy().into_owned()));
+    }
+    rows
+}
+
 /// Runs off the main thread. Formats the core cannot read go to the system's
 /// loaders (HEIC, AVIF, JPEG XL and whatever else is installed).
 fn load(loader: &Loader, path: &Path) -> Result<Arc<Image>, String> {
     match loader.load(path) {
         Ok(picture) => Ok(picture),
-        Err(Error::Failed(why)) => Err(why),
-        Err(Error::Unsupported) => system_load(path, None).map(Arc::new),
+        Err(Error::Failed(why)) => Err(periscope_core::explain(path, Some(&why))),
+        Err(Error::Unsupported) => system_load(path, None)
+            .map(Arc::new)
+            .map_err(|_| periscope_core::explain(path, None)),
     }
 }
 
