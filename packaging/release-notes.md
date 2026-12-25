@@ -1,5 +1,24 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 0.9
+
+- **The keys you know** from Finder, Explorer and GNOME Files: copy, move, paste, duplicate, new
+  folder, trash, undo, back and forward, go to folder, find, hidden files.
+  [The list](https://github.com/douggreenak/Periscope#keys). F5 now lists the folder again;
+  S still starts the slideshow.
+- On a Mac, Return now renames, as in Finder. ⌘↓, Space or a double click opens.
+- **Right-click** a picture, the row of thumbnails or the grid for the same commands. In the grid
+  several files can be highlighted at once.
+- **Open in the default program**, a new button in the top bar.
+- **Settings**, where you can make Periscope the default for kinds of files or single types, and
+  give them back.
+- **macOS: Replace Quick Look**. Space in Finder opens the file in Periscope. Off unless you turn it
+  on, and one click turns it off.
+- **macOS: Full Disk Access** is offered once, so that going through folders does not bring up a
+  question for each. The app now has a lasting signature, so what you allow survives updates.
+- **Windows: "Open in Periscope"** on right-clicking a file or folder in Explorer (under *Show more
+  options* on Windows 11). Settings turns it off.
+
 ## New in 0.8
 
 - **Export** in the top bar (Ctrl+E, ⌘E) saves the file on screen in another format of its kind,
@@ -52,7 +71,7 @@ than 500 types and how well each works.
 Periscope 0.3.0 and later offers this release itself and installs it when you choose
 **Update**. Coming from 0.2.0 or earlier, download it by hand.
 
-## These builds are not signed
+## These builds are not signed by Apple or Microsoft
 
 - **Windows** shows "Windows protected your PC": choose *More info*, then *Run anyway*.
 - **macOS** says it cannot check the app: after the first attempt, open

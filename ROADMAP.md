@@ -184,12 +184,14 @@ so no milestone is complete yet.
 - [x] Fast flipping with a held arrow key
 - [x] Details panel, keyboard shortcuts
 - [x] Window, panels and sort order remembered
+- [x] File manager shortcuts, right-click menus, undo and default apps, on all three systems
 
 **Exit:** Linux feature set for 1.0 is complete.
 
 ### M5: macOS
 - [x] AppKit front end (Core Animation rendering)
-- [ ] Trackpad gestures, Quick Look style behaviour, file associations
+- [x] Replacing Quick Look, file associations, Full Disk Access
+- [ ] Trackpad gestures
 - [ ] Signed and notarised build (needs a paid Apple Developer account)
 
 **Exit:** matches the Linux feature set.
@@ -197,7 +199,7 @@ so no milestone is complete yet.
 ### M6: Windows
 - [x] WinUI 3 front end
 - [x] File associations, registered by the installer
-- [ ] Shell integration
+- [x] "Open in Periscope" on right-clicking in Explorer
 - [ ] Signed installer (needs a code-signing certificate)
 
 **Exit:** matches the Linux feature set.

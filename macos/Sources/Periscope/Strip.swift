@@ -157,7 +157,7 @@ private final class Thumbnail {
     }
 }
 
-/// Reports double clicks and Return.
+/// Reports double clicks.
 private final class ThumbnailView: NSCollectionView {
     var onOpen: (() -> Void)?
     var onMenu: ((Int?) -> NSMenu?)?
@@ -169,14 +169,6 @@ private final class ThumbnailView: NSCollectionView {
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         if event.clickCount == 2 { onOpen?() }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76 {
-            onOpen?()
-        } else {
-            super.keyDown(with: event)
-        }
     }
 }
 

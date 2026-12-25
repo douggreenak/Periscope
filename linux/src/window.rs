@@ -601,7 +601,8 @@ impl Viewer {
         let index =
             found.unwrap_or_else(|| self.index.get().min(folder.files.len().saturating_sub(1)));
         let same_list = *self.files.borrow() == folder.files;
-        let in_grid = self.in_grid();
+        // Files come into an empty folder as they would show on opening it.
+        let in_grid = self.in_grid() || self.files.borrow().is_empty();
         let marked = if in_grid && !same_list {
             self.chosen()
         } else {

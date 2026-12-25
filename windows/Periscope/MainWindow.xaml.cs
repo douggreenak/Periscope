@@ -478,6 +478,8 @@ public sealed partial class MainWindow : Window
         var wanted = keep ?? before;
         var found = folder.Files.FindIndex(f => string.Equals(f, wanted, StringComparison.OrdinalIgnoreCase));
         var changed = !files.SequenceEqual(folder.Files);
+        // Files come into an empty folder as they would show on opening it.
+        var wasEmpty = files.Count == 0;
         var marked = InGrid && keep == null ? Tiles.SelectedItems.OfType<string>().ToHashSet() : new();
         files.Clear();
         files.AddRange(folder.Files);
@@ -489,7 +491,7 @@ public sealed partial class MainWindow : Window
             Redraw(Strip);
             Redraw(Tiles);
         }
-        var inGrid = InGrid;
+        var inGrid = InGrid || wasEmpty;
         var rewritten = CurrentFile is { } file && Stamp(file) != shownStamp;
         if (CurrentFile != before || (rewritten && !inGrid))
         {

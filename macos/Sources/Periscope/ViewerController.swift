@@ -291,7 +291,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         let wanted = (keep ?? before)?.standardizedFileURL.path
         let found = folder.files.firstIndex { $0.standardizedFileURL.path == wanted }
         let changed = folder.files != files
-        let inGrid = !grid.isHidden
+        // Files come into an empty folder as they would show on opening it.
+        let inGrid = !grid.isHidden || files.isEmpty
         // Reloading drops the highlight; put it back on what is still there.
         let kept = Set(keep == nil && inGrid && changed ? chosen : [])
         files = folder.files
@@ -763,7 +764,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             ← →   Previous, next
             Home, End   First, last
             G   Grid of thumbnails
-            Return   Open folder
+            Return   Rename
             Page Up, Page Down   Turn PDF pages
             + −, mouse wheel   Zoom
             0, 1   Fit window, actual size
@@ -901,7 +902,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             return true
         }
         if !grid.isHidden {
-            // Arrows and Return belong to the grid.
+            // Arrows belong to the grid.
             switch event.charactersIgnoringModifiers {
             case "g": toggleGrid(nil)
             case "f": window!.toggleFullScreen(nil)
@@ -912,6 +913,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
                 } else if event.keyCode == 49, let at = grid.selected {
                     // As Space does in Finder.
                     leaveGrid(at)
+                } else if event.keyCode == 36 || event.keyCode == 76 {
+                    if !event.isARepeat { renameItem(nil) }
                 } else if event.keyCode == 117 {
                     moveToTrash(nil)
                 } else {
@@ -936,7 +939,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             }
         }
         if event.keyCode == 36 || event.keyCode == 76 {
-            enterFolder(nil)
+            // Renames, as in Finder; ⌘↓ opens.
+            if !event.isARepeat && !peeking { renameItem(nil) }
             return true
         }
         let shift = event.modifierFlags.contains(.shift)

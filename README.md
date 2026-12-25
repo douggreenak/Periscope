@@ -5,7 +5,7 @@ Windows. Pictures and video come first; 3D models, documents, text, archives and
 else, the bytes follow.
 
 **Status:** early. Builds for all three systems are on the
-[releases page](https://github.com/douggreenak/Periscope/releases); they are not signed yet.
+[releases page](https://github.com/douggreenak/Periscope/releases); they are not signed by Apple or Microsoft yet.
 See the [roadmap](ROADMAP.md).
 
 Periscope is a viewer and deliberately edits nothing, though it can
@@ -20,6 +20,11 @@ app with *Open With*.
 - Follows the folder as files are added, removed, renamed or written again, so a new export
   appears without reopening.
 - Sorts by name, date changed or size; renames without touching the extension; moves to trash.
+- Copies, moves, duplicates and trashes files with the keys of your system's own file manager,
+  and undoes it. The same commands are on the right-click menu.
+- Opens the current file in its default program, or can [become the default](#default-app)
+  for the types you pick.
+- On a Mac it can [take the place of Quick Look](#quick-look).
 - Slideshow, full screen, details from EXIF, and colour profiles converted to sRGB.
 
 ![Periscope on Linux showing a photo with its details](docs/screenshots/linux-view.jpg)
@@ -126,6 +131,38 @@ can be opened but not written.
 Video, sound and subtitles need [FFmpeg](https://ffmpeg.org). Periscope uses the one installed,
 or offers to download one for itself, once (19 to 30 MB).
 
+## Default app
+
+**Settings** (Preferences on Linux) has a page for which files open in Periscope. Turn on a whole
+kind, such as pictures or videos, or open it up for single types. Turning one off gives it back to
+the program it opened in before.
+
+- **Linux** changes at once. Periscope has to be installed from its package.
+- **macOS** asks you to confirm each type. Keep the other app for one and Periscope stops asking
+  about the rest.
+- **Windows** changes at once only the types that you or Windows have not chosen an app for. For the
+  others, which include JPEG and MP4, only you can choose: Periscope opens the page of Windows
+  Settings where you do.
+
+The button in the top bar opens the file on screen in its default program. If that is Periscope,
+you get the program the type had before, or on Windows a list to pick from.
+
+## Quick Look
+
+On a Mac, **Settings → Replace Quick Look** makes Space in Finder open the file in Periscope. Space
+or Esc puts it away again. While it is on, Periscope starts with your Mac and stays in the menu bar
+as an eye; turn it off there or in Settings, and Quick Look is back at once.
+
+macOS has no setting for this, so Periscope has to watch for the Space key, for which macOS asks
+you to allow it under Accessibility. It also asks to control Finder, to learn which file is
+highlighted. Periscope only ever acts on Space, and keeps or sends nothing about other keys.
+
+## Full Disk Access
+
+macOS asks before an app reads the Desktop, Documents, Downloads or other drives, and hides some
+folders. Periscope offers once to open the page where you can allow all of them; it works without.
+The state is shown in Settings.
+
 ## Damaged files
 
 A file that cannot be read shows a message. Headers claiming impossible sizes are refused
@@ -196,22 +233,46 @@ open macos/build/Periscope.app
 | Home, End | First, last |
 | + −, mouse wheel | Zoom |
 | Drag | Turn a 3D model; move around a zoomed picture |
-| Enter | Open the highlighted folder |
-| Alt+↑ (⌘↑ on macOS) | Go up to the enclosing folder |
+| Enter (⌘↓ on macOS) | Open the highlighted file or folder |
 | 0, 1 | Fit window, actual size |
 | R, Shift+R | Rotate |
 | F | Full screen |
 | Space | Play or pause; next picture |
 | G | Grid of thumbnails |
-| S, F5 | Slideshow |
-| F2 | Rename |
+| S | Slideshow |
 | M, L; Shift+← → | Video: mute, repeat; skip 5 seconds |
+| T, I | Show or hide thumbnails, details |
 | ?, F1 | List of shortcuts |
-| T | Show or hide thumbnails |
-| I | Show or hide details |
-| Delete (⌘⌫ on macOS) | Move to trash |
-| Ctrl+O (⌘O) | Open |
-| Ctrl+E (⌘E) | Export to another format |
+
+For files, each system has the keys of its own file manager:
+
+| Action | Linux | macOS | Windows |
+|---|---|---|---|
+| Open a file | Ctrl+O | ⌘O | Ctrl+O |
+| Open in the default program | Ctrl+Enter | ⌥⌘O | Ctrl+Enter |
+| Export | Ctrl+E | ⌘E | Ctrl+E |
+| Copy, paste | Ctrl+C, Ctrl+V | ⌘C, ⌘V | Ctrl+C, Ctrl+V |
+| Move | Ctrl+X, then Ctrl+V | ⌘C, then ⌥⌘V | Ctrl+X, then Ctrl+V |
+| Copy the path | Ctrl+Shift+C | ⌥⌘C | Ctrl+Shift+C |
+| Duplicate | Ctrl+D | ⌘D | in the menu |
+| Rename | F2 | Return | F2 |
+| New folder | Ctrl+Shift+N | ⇧⌘N | Ctrl+Shift+N |
+| Trash | Delete | ⌘⌫ | Delete, Ctrl+D |
+| Delete for good | Shift+Delete | ⌥⌘⌫ | Shift+Delete |
+| Undo, redo | Ctrl+Z, Ctrl+Shift+Z | ⌘Z, ⇧⌘Z | Ctrl+Z, Ctrl+Y |
+| Highlight all in the grid | Ctrl+A | ⌘A | Ctrl+A |
+| Folder above | Alt+↑ | ⌘↑ | Alt+↑ |
+| Back, forward | Alt+←, Alt+→ | ⌘[, ⌘] | Alt+←, Alt+→ |
+| Go to a folder by its path | Ctrl+L | ⇧⌘G | Ctrl+L |
+| Home and other places | Alt+Home | ⇧⌘H, ⇧⌘D, ⇧⌘O, ⌥⌘L, ⇧⌘A | |
+| Find by name, find next | Ctrl+F, F3 | ⌘F, ⌘G | Ctrl+F, F3 |
+| Hidden files | Ctrl+H | ⇧⌘. | in the menu |
+| List again | F5 | not needed | F5 |
+| Details or properties | Alt+Enter | ⌘I | Alt+Enter |
+| Settings | Ctrl+, | ⌘, | Ctrl+, |
+
+On a Mac, ⌘E stays Export rather than Finder's Eject, and there is one window, so no ⌘N.
+Deleting for good cannot be undone; everything else can, until Periscope closes.
 
 ## Licence
 
