@@ -13,9 +13,9 @@ use crate::mesh::{too_many, Point, Triangle, MAX_FILE, MAX_TRIANGLES};
 
 pub(crate) const EXTENSIONS: &[&str] = &[
     "ply", "off", "amf", "gltf", "glb", "dxf", "gcode", "gco", "nc", "ngc", "bgcode", "step",
-    "stp", "p21", "iges", "igs", "fbx", "dae", "3ds", "lwo", "wrl", "vrml", "x3d", "usda", "vox", "las",
-    "pcd", "xyz", "gbr", "ger", "gtl", "gbl", "gto", "gbo", "gts", "gbs", "gko", "drl", "plt", "hpgl",
-    "shp", "geojson", "kml", "gpx",
+    "stp", "p21", "iges", "igs", "fbx", "dae", "3ds", "lwo", "wrl", "vrml", "x3d", "usda", "vox",
+    "las", "pcd", "xyz", "gbr", "ger", "gtl", "gbl", "gto", "gbo", "gts", "gbs", "gko", "drl",
+    "plt", "hpgl", "shp", "geojson", "kml", "gpx", "dgn7",
 ];
 
 pub(crate) const MAX_LINES: usize = 6_000_000;
@@ -1111,7 +1111,7 @@ fn gcode(data: &[u8]) -> Result<Drawing, Error> {
                     if let Some(e) = get(b'E') {
                         extruded = e;
                     }
-                    for (i, c) in [b'X', b'Y', b'Z'].into_iter().enumerate() {
+                    for (i, c) in b"XYZ".iter().copied().enumerate() {
                         if let Some(v) = get(c) {
                             at[i] = v * scale;
                         }
@@ -1126,7 +1126,7 @@ fn gcode(data: &[u8]) -> Result<Drawing, Error> {
             continue;
         }
         let mut to = at;
-        for (i, c) in [b'X', b'Y', b'Z'].into_iter().enumerate() {
+        for (i, c) in b"XYZ".iter().copied().enumerate() {
             if let Some(v) = get(c) {
                 to[i] = if relative {
                     at[i] + v * scale

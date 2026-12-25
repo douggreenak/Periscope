@@ -497,9 +497,13 @@ fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
 }
 
 fn svg(path: &Path) -> Result<Image, Error> {
+    svg_from(&std::fs::read(path).map_err(failed)?, path)
+}
+
+/// Draws `data`, whose links are to files beside `path`.
+pub(crate) fn svg_from(data: &[u8], path: &Path) -> Result<Image, Error> {
     use resvg::{tiny_skia, usvg};
 
-    let data = std::fs::read(path).map_err(failed)?;
     let options = usvg::Options {
         resources_dir: path.parent().map(Path::to_path_buf),
         ..Default::default()
@@ -511,7 +515,7 @@ fn svg(path: &Path) -> Result<Image, Error> {
         font: &*FONTS,
         ..Default::default()
     };
-    let tree = usvg::Tree::from_data(&data, &options, &resolvers).map_err(failed)?;
+    let tree = usvg::Tree::from_data(data, &options, &resolvers).map_err(failed)?;
     let size = tree.size();
     let long = size.width().max(size.height());
     // Small icons are drawn large enough to stay sharp on screen.

@@ -1,13 +1,19 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
-## New in 0.5
+## New in 0.6
 
-- **More models and drawings**: STEP and IGES (as edges), DXF, G-code paths, PLY, OFF, AMF, glTF.
-- **Previews stored in** DWG, SolidWorks, Inventor, Blender, FreeCAD, SketchUp, EPS, Krita and
+- **More pictures**: JPEG 2000 on every system, DICOM scans, FITS, DPX, PCX, SGI, XPM, icons and
+  cursors, GIMP, Aseprite, Windows metafiles, game textures and others.
+- **More models**: FBX, Collada, 3DS, LightWave, VRML, X3D, USDA, voxels and laser scans.
+- **Maps and boards**: shapefiles, GeoJSON, KML, GPX, Gerber, drill and plotter files.
+- **More previews**: SolidWorks 2015 and later, Revit, Rhino, DWF, CATIA, 3ds Max, Affinity and
   others.
-- **More archives**: 7z, RAR, ISO, CAB, DEB, RPM, and BZ2, XZ and ZST files.
-- **More documents**: Word, Excel and PowerPoint from before 2007, RTF, EPUB, email, SQLite.
-- Files with an unknown extension, or none, are recognised by their contents.
+- **Comics** open as pages. Kindle books, WordPerfect, Works, Publisher, Visio, OneNote and XPS
+  show their words.
+- **Programs, disk images, databases and data files** say what is in them.
+
+[The full list](https://github.com/douggreenak/Periscope/blob/main/docs/FILE-TYPES.md) gives more
+than 500 types and how well each works.
 
 ## Which file
 

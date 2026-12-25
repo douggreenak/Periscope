@@ -12,8 +12,51 @@ const MAX_PICTURE: u64 = 64 * 1024 * 1024;
 /// Formats that may carry a picture. A file of these that has none is shown as
 /// text or bytes like any other.
 pub(crate) const EXTENSIONS: &[&str] = &[
-    "f3d", "f3z", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "idw", "ipn", "blend", "eps",
-    "kra", "ora", "sketch", "pages", "numbers", "key", "fcstd", "skp",
+    "f3d",
+    "f3z",
+    "dwg",
+    "sldprt",
+    "sldasm",
+    "slddrw",
+    "ipt",
+    "iam",
+    "idw",
+    "ipn",
+    "blend",
+    "eps",
+    "kra",
+    "ora",
+    "sketch",
+    "pages",
+    "numbers",
+    "key",
+    "fcstd",
+    "skp",
+    "rvt",
+    "rfa",
+    "rte",
+    "rft",
+    "max",
+    "catpart",
+    "catproduct",
+    "catdrawing",
+    "par",
+    "psm",
+    "afphoto",
+    "afdesign",
+    "afpub",
+    "cdr",
+    "clip",
+    "procreate",
+    "xd",
+    "fig",
+    "pdn",
+    "pspimage",
+    "indd",
+    "3dm",
+    "dwf",
+    "dwfx",
+    "dgn",
 ];
 
 /// The stored picture, still encoded.
@@ -34,13 +77,32 @@ pub(crate) fn find(path: &Path, format: &str) -> Option<Vec<u8>> {
         "blend" => blend(path),
         "eps" => eps(path),
         // SolidWorks, Inventor and SketchUp files: a picture somewhere inside.
-        "sldprt" | "sldasm" | "slddrw" | "ipt" | "iam" | "idw" | "ipn" | "skp" => embedded(path),
+        "clip" | "afphoto" | "afdesign" | "afpub" => pictures_in(path, false),
+        "rvt" | "rfa" | "rte" | "rft" | "max" | "dgn" | "par" | "psm" => embedded(path),
+        "catpart" | "catproduct" | "catdrawing" | "pspimage" => pictures_in(path, true),
+        "3dm" => rhino(path),
+        "procreate" => zipped(path, |name| name == "quicklook/thumbnail.png"),
+        "xd" => zipped(path, |name| matches!(name, "preview.png" | "thumbnail.png")),
+        "fig" => zipped(path, |name| name == "thumbnail.png"),
+        "cdr" => zipped(path, |name| {
+            name.starts_with("metadata/thumbnails/") && !name.ends_with('/')
+        }),
+        "dwf" | "dwfx" => zipped(path, |name| {
+            name.ends_with(".png") || name.ends_with(".jpg")
+        }),
+        "pdn" => written(path, b"<thumb png=\"", b"\""),
+        "indd" => written(path, b"<xmpGImg:image>", b"</xmpGImg:image>"),
+        "sldprt" | "sldasm" | "slddrw" => solidworks(path).or_else(|| embedded(path)),
+        "ipt" | "iam" | "idw" | "ipn" | "skp" => embedded(path),
         _ => None,
     }
 }
 
 pub(crate) fn draw(path: &Path, format: &str) -> Result<Image, Error> {
     let data = find(path, format).ok_or_else(|| failed("this file holds no preview"))?;
+    if crate::metafile::svg(&data).is_some() {
+        return crate::scene::metafile(&data, path);
+    }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(512 * 1024 * 1024);
     let mut reader = image::ImageReader::new(Cursor::new(data))
@@ -108,7 +170,7 @@ fn dwg(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// A Windows bitmap without its file header, given one.
-fn bitmap(dib: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn bitmap(dib: &[u8]) -> Option<Vec<u8>> {
     let header = u32_at(dib, 0)?;
     let bits = u16::from_le_bytes([*dib.get(14)?, *dib.get(15)?]);
     let used = u32_at(dib, 32)?;
@@ -229,7 +291,16 @@ fn embedded(path: &Path) -> Option<Vec<u8>> {
                 break;
             }
         }
-        return None;
+        // The small picture beside the title and author.
+        let mut data = Vec::new();
+        let stream = compound.open_stream("\u{5}SummaryInformation").ok()?;
+        stream.take(MAX_PICTURE).read_to_end(&mut data).ok()?;
+        return match crate::papers::summary_picture(&data)? {
+            (8, dib) => bitmap(dib),
+            // Its size comes before a metafile.
+            (3, wmf) => wmf.get(8..).map(<[u8]>::to_vec),
+            (_, other) => other.get(4..).map(<[u8]>::to_vec),
+        };
     }
     let mut data = Vec::new();
     File::open(path)
@@ -237,7 +308,145 @@ fn embedded(path: &Path) -> Option<Vec<u8>> {
         .take(MAX_PICTURE)
         .read_to_end(&mut data)
         .ok()?;
-    png_in(&data)
+    // Newer SketchUp files are zips behind a header.
+    png_in(&data).or_else(|| zipped(path, |name| name.ends_with(".png")))
+}
+
+/// The largest picture among the bytes of a file.
+fn pictures_in(path: &Path, jpegs: bool) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(4 * MAX_PICTURE)
+        .read_to_end(&mut data)
+        .ok()?;
+    if let Some(png) = png_in(&data) {
+        return Some(png);
+    }
+    if !jpegs {
+        return None;
+    }
+    let mut best: Option<(u64, Vec<u8>)> = None;
+    for at in memchr::memmem::find_iter(&data, b"\xff\xd8\xff").take(64) {
+        let rest = &data[at..data.len().min(at + MAX_PICTURE as usize)];
+        // Its end mark may also stand in a small picture within it, so whole
+        // decoding settles which is which.
+        let Ok(reader) = image::ImageReader::new(Cursor::new(rest)).with_guessed_format() else {
+            continue;
+        };
+        let Ok((w, h)) = reader.into_dimensions() else {
+            continue;
+        };
+        let size = u64::from(w) * u64::from(h);
+        if size >= 1024 && best.as_ref().is_none_or(|b| size > b.0) {
+            best = Some((size, rest.to_vec()));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// SolidWorks since 2015: packed parts one after another, each with a header
+/// much like a zip's and a name whose half-bytes are swapped.
+fn solidworks(path: &Path) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(8 * MAX_PICTURE)
+        .read_to_end(&mut data)
+        .ok()?;
+    let mut bitmap_found = None;
+    for at in memchr::memmem::find_iter(&data, b"\x14\x00\x06\x00\x08\x00") {
+        let (Some(packed), Some(size), Some(length)) = (
+            u32_at(&data, at + 14),
+            u32_at(&data, at + 18),
+            u32_at(&data, at + 22),
+        ) else {
+            break;
+        };
+        let start = at + 26;
+        let Some(name) = data.get(start..start.saturating_add(length.min(512) as usize)) else {
+            continue;
+        };
+        let name: String = name.iter().map(|b| b.rotate_left(4) as char).collect();
+        let png = name.ends_with("PreviewPNG");
+        if !png && !name.ends_with("Preview") {
+            continue;
+        }
+        let from = start + name.len();
+        let Some(body) = data.get(from..from.saturating_add(packed as usize)) else {
+            continue;
+        };
+        let mut out = Vec::new();
+        let _ = flate2::read::DeflateDecoder::new(body)
+            .take(u64::from(size).min(MAX_PICTURE))
+            .read_to_end(&mut out);
+        if png && out.starts_with(b"\x89PNG") {
+            return Some(out);
+        }
+        if u32_at(&out, 0) == Some(40) {
+            bitmap_found = bitmap(&out);
+        }
+    }
+    bitmap_found
+}
+
+/// A picture written out as letters, between two marks.
+fn written(path: &Path, before: &[u8], after: &[u8]) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(4 * MAX_PICTURE)
+        .read_to_end(&mut data)
+        .ok()?;
+    let start = memchr::memmem::find(&data, before)? + before.len();
+    let end = start + memchr::memmem::find(&data[start..], after)?;
+    // Line ends are often written as "&#xA;", which are not part of it.
+    let text = String::from_utf8_lossy(&data[start..end]).replace("&#xA;", "");
+    Some(crate::models::base64(text.as_bytes())).filter(|p| p.len() > 100)
+}
+
+/// Rhino packs its bitmap's pixels, after a plain header.
+fn rhino(path: &Path) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut data)
+        .ok()?;
+    if !data.starts_with(b"3D Geometry File Format") {
+        return None;
+    }
+    for at in memchr::memmem::find_iter(&data, &[40, 0, 0, 0]).take(1000) {
+        let head = data.get(at..at + 40)?;
+        let bits = u16::from_le_bytes([head[14], head[15]]);
+        let (w, h) = (u32_at(head, 4)?, u32_at(head, 8)?);
+        if head[12] != 1
+            || !matches!(bits, 24 | 32)
+            || !(16..=4096).contains(&w)
+            || !(16..=4096).contains(&h)
+        {
+            continue;
+        }
+        let size = (w as usize * usize::from(bits) / 8).next_multiple_of(4) * h as usize;
+        let body = data.get(at + 40..)?;
+        // The packed pixels start within a few bytes of the header.
+        for skip in 0..64 {
+            if body.get(skip) != Some(&0x78) {
+                continue;
+            }
+            let mut pixels = Vec::new();
+            let _ = flate2::read::ZlibDecoder::new(&body[skip..])
+                .take(size as u64)
+                .read_to_end(&mut pixels);
+            if pixels.len() == size {
+                let mut dib = head.to_vec();
+                dib[16..20].fill(0);
+                dib.extend(pixels);
+                return bitmap(&dib);
+            }
+        }
+    }
+    None
 }
 
 /// The largest whole PNG inside `data`.

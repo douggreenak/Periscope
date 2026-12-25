@@ -10,7 +10,9 @@ use serde_json::Value;
 use crate::bytes::Bytes;
 use crate::decode::{failed, Error};
 use crate::mesh::{too_many, Point, MAX_FILE, MAX_TRIANGLES};
-use crate::models::{cross, multiply, single, tokens, transform, Drawing, Matrix, MAX_LINES, UNMOVED};
+use crate::models::{
+    cross, multiply, single, tokens, transform, Drawing, Matrix, MAX_LINES, UNMOVED,
+};
 
 pub(crate) fn open(data: &[u8], format: &str) -> Result<Drawing, Error> {
     match format {
@@ -26,6 +28,7 @@ pub(crate) fn open(data: &[u8], format: &str) -> Result<Drawing, Error> {
         "pcd" => pcd(data).unwrap_or_else(|| Err(damaged())),
         "xyz" => xyz(data),
         "drl" => drill(data),
+        "dgn7" => dgn(data),
         "plt" | "hpgl" => plotter(data),
         "shp" => map_shapes(data),
         "geojson" => geojson(data),
@@ -49,10 +52,22 @@ fn turn(axis: [f64; 3], angle: f64) -> Matrix {
     let (s, c) = angle.sin_cos();
     let t = 1.0 - c;
     [
-        t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0.0,
-        t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0.0,
-        t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        t * x * x + c,
+        t * x * y + s * z,
+        t * x * z - s * y,
+        0.0,
+        t * x * y - s * z,
+        t * y * y + c,
+        t * y * z + s * x,
+        0.0,
+        t * x * z + s * y,
+        t * y * z - s * x,
+        t * z * z + c,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
     ]
 }
 
@@ -118,16 +133,36 @@ impl Node {
     /// A setting by name, as three numbers.
     fn setting(&self, name: &str) -> Option<[f64; 3]> {
         let all = self.get("Properties70").or(self.get("Properties60"))?;
-        let p = all.inside.iter().find(|p| p.fields.first().is_some_and(|f| f.text() == name))?;
+        let p = all
+            .inside
+            .iter()
+            .find(|p| p.fields.first().is_some_and(|f| f.text() == name))?;
         let n: Vec<f64> = p.fields.iter().skip(1).filter_map(Field::number).collect();
-        Some([*n.first()?, n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0)])
+        Some([
+            *n.first()?,
+            n.get(1).copied().unwrap_or(0.0),
+            n.get(2).copied().unwrap_or(0.0),
+        ])
     }
 }
 
-fn fbx_binary(d: &[u8], at: &mut usize, end: usize, wide: bool, depth: u32, total: &mut usize) -> Option<Vec<Node>> {
+fn fbx_binary(
+    d: &[u8],
+    at: &mut usize,
+    end: usize,
+    wide: bool,
+    depth: u32,
+    total: &mut usize,
+) -> Option<Vec<Node>> {
     let mut out = Vec::new();
     let step = if wide { 8 } else { 4 };
-    let long = |at: usize| if wide { d.le64(at).map(|v| v as usize) } else { d.le32(at).map(|v| v as usize) };
+    let long = |at: usize| {
+        if wide {
+            d.le64(at).map(|v| v as usize)
+        } else {
+            d.le32(at).map(|v| v as usize)
+        }
+    };
     while *at < end && depth < 64 {
         let next = long(*at)?;
         if next == 0 || next <= *at || next > d.len() {
@@ -137,7 +172,10 @@ fn fbx_binary(d: &[u8], at: &mut usize, end: usize, wide: bool, depth: u32, tota
         let count = long(*at + step)?;
         let name_size = usize::from(d.u8(*at + step * 3)?);
         let mut p = *at + step * 3 + 1;
-        let mut node = Node { name: d.words(p, name_size)?, ..Default::default() };
+        let mut node = Node {
+            name: d.words(p, name_size)?,
+            ..Default::default()
+        };
         p += name_size;
         for _ in 0..count {
             let kind = d.u8(p)?;
@@ -154,11 +192,19 @@ fn fbx_binary(d: &[u8], at: &mut usize, end: usize, wide: bool, depth: u32, tota
                     let size = d.le32(p)? as usize;
                     let raw = d.part(p + 4, size)?;
                     // Names carry their class after a zero.
-                    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len()).min(200);
-                    (4 + size, Field::Text(String::from_utf8_lossy(&raw[..end]).into_owned()))
+                    let end = raw
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(raw.len())
+                        .min(200);
+                    (
+                        4 + size,
+                        Field::Text(String::from_utf8_lossy(&raw[..end]).into_owned()),
+                    )
                 }
                 b'f' | b'd' | b'l' | b'i' | b'b' => {
-                    let (n, packed, size) = (d.le32(p)? as usize, d.le32(p + 4)?, d.le32(p + 8)? as usize);
+                    let (n, packed, size) =
+                        (d.le32(p)? as usize, d.le32(p + 4)?, d.le32(p + 8)? as usize);
                     let raw = d.part(p + 12, size)?;
                     let each = match kind {
                         b'f' | b'i' => 4,
@@ -172,7 +218,9 @@ fn fbx_binary(d: &[u8], at: &mut usize, end: usize, wide: bool, depth: u32, tota
                     }
                     let mut unpacked = Vec::new();
                     let raw: &[u8] = if packed == 1 {
-                        let _ = flate2::read::ZlibDecoder::new(raw).take(want as u64).read_to_end(&mut unpacked);
+                        let _ = flate2::read::ZlibDecoder::new(raw)
+                            .take(want as u64)
+                            .read_to_end(&mut unpacked);
                         &unpacked
                     } else {
                         raw
@@ -241,11 +289,20 @@ fn fbx_text(d: &[u8]) -> Vec<Node> {
             }
             _ if c.is_ascii_whitespace() || c == b',' => at += 1,
             _ => {
-                let stop = |b: &u8| b.is_ascii_whitespace() || matches!(b, b',' | b':' | b'{' | b'}' | b'"');
-                let end = d[at..].iter().position(stop).map_or(d.len(), |n| at + n).max(at + 1);
+                let stop = |b: &u8| {
+                    b.is_ascii_whitespace() || matches!(b, b',' | b':' | b'{' | b'}' | b'"')
+                };
+                let end = d[at..]
+                    .iter()
+                    .position(stop)
+                    .map_or(d.len(), |n| at + n)
+                    .max(at + 1);
                 let word = String::from_utf8_lossy(&d[at..end]).into_owned();
                 if d.get(end) == Some(&b':') {
-                    if let Some(done) = open.replace(Node { name: word, ..Default::default() }) {
+                    if let Some(done) = open.replace(Node {
+                        name: word,
+                        ..Default::default()
+                    }) {
                         if let Some(top) = stack.last_mut() {
                             top.inside.push(done);
                         }
@@ -270,10 +327,13 @@ fn fbx_text(d: &[u8]) -> Vec<Node> {
             top.inside.push(done);
         }
     }
-    stack.pop().map(|mut n| {
-        n.inside.extend(open);
-        n.inside
-    }).unwrap_or_default()
+    stack
+        .pop()
+        .map(|mut n| {
+            n.inside.extend(open);
+            n.inside
+        })
+        .unwrap_or_default()
 }
 
 fn fbx(d: &[u8]) -> Result<Drawing, Error> {
@@ -283,7 +343,10 @@ fn fbx(d: &[u8]) -> Result<Drawing, Error> {
     } else {
         fbx_text(d)
     };
-    let root = Node { inside: nodes, ..Default::default() };
+    let root = Node {
+        inside: nodes,
+        ..Default::default()
+    };
     let empty = Node::default();
     let objects = root.get("Objects").unwrap_or(&empty);
     // Objects are known by number, or in the oldest files by name.
@@ -293,9 +356,16 @@ fn fbx(d: &[u8]) -> Result<Drawing, Error> {
         _ => String::new(),
     };
     let mut parent: HashMap<String, Vec<String>> = HashMap::new();
-    for link in root.get("Connections").map(|c| c.inside.as_slice()).unwrap_or_default() {
+    for link in root
+        .get("Connections")
+        .map(|c| c.inside.as_slice())
+        .unwrap_or_default()
+    {
         if link.fields.first().is_some_and(|f| f.text() == "OO") {
-            parent.entry(key(link.fields.get(1))).or_default().push(key(link.fields.get(2)));
+            parent
+                .entry(key(link.fields.get(1)))
+                .or_default()
+                .push(key(link.fields.get(2)));
         }
     }
     let mut placed: HashMap<String, (Matrix, Matrix)> = HashMap::new();
@@ -334,25 +404,50 @@ fn fbx(d: &[u8]) -> Result<Drawing, Error> {
             own = multiply(&own, &step);
         }
         let shape = multiply(
-            &multiply(&moved(part("GeometricTranslation", 0.0)), &spin("GeometricRotation")),
+            &multiply(
+                &moved(part("GeometricTranslation", 0.0)),
+                &spin("GeometricRotation"),
+            ),
             &scaled(part("GeometricScaling", 1.0)),
         );
         placed.insert(key(model.fields.first()), (own, shape));
     }
-    let up = root.get("GlobalSettings").and_then(|g| g.setting("UpAxis")).map_or(1.0, |v| v[0]);
-    let mut out = Drawing { z_up: up == 2.0, ..Default::default() };
-    for shape in objects.inside.iter().filter(|n| matches!(n.name.as_str(), "Geometry" | "Model")) {
-        let (Some(points), Some(order)) = (shape.get("Vertices"), shape.get("PolygonVertexIndex")) else {
+    let up = root
+        .get("GlobalSettings")
+        .and_then(|g| g.setting("UpAxis"))
+        .map_or(1.0, |v| v[0]);
+    let mut out = Drawing {
+        z_up: up == 2.0,
+        ..Default::default()
+    };
+    for shape in objects
+        .inside
+        .iter()
+        .filter(|n| matches!(n.name.as_str(), "Geometry" | "Model"))
+    {
+        let (Some(points), Some(order)) = (shape.get("Vertices"), shape.get("PolygonVertexIndex"))
+        else {
             continue;
         };
         let (points, order) = (points.list(), order.list());
         let own = key(shape.fields.first());
-        let holders = if shape.name == "Model" { vec![own] } else { parent.get(&own).cloned().unwrap_or_default() };
+        let holders = if shape.name == "Model" {
+            vec![own]
+        } else {
+            parent.get(&own).cloned().unwrap_or_default()
+        };
         for holder in holders {
-            let Some((mut matrix, inner)) = placed.get(&holder).copied() else { continue };
+            let Some((mut matrix, inner)) = placed.get(&holder).copied() else {
+                continue;
+            };
             let mut at = holder;
             for _ in 0..64 {
-                let Some(up) = parent.get(&at).and_then(|p| p.iter().find(|p| placed.contains_key(*p))) else { break };
+                let Some(up) = parent
+                    .get(&at)
+                    .and_then(|p| p.iter().find(|p| placed.contains_key(*p)))
+                else {
+                    break;
+                };
                 matrix = multiply(&placed[up].0, &matrix);
                 at = up.clone();
             }
@@ -406,7 +501,10 @@ impl Tag {
         }
     }
     fn get(&self, name: &str) -> &str {
-        self.attributes.iter().find(|a| a.0 == name).map_or("", |a| &a.1)
+        self.attributes
+            .iter()
+            .find(|a| a.0 == name)
+            .map_or("", |a| &a.1)
     }
     fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Tag> {
         self.inside.iter().filter(move |t| t.name == name)
@@ -452,14 +550,22 @@ fn xml(d: &[u8]) -> Result<Tag, Error> {
                 if count > 2_000_000 {
                     return Err(too_many());
                 }
-                stack.last_mut().ok_or_else(damaged)?.inside.push(Tag::new(&e));
+                stack
+                    .last_mut()
+                    .ok_or_else(damaged)?
+                    .inside
+                    .push(Tag::new(&e));
             }
             Event::End(_) if stack.len() > 1 => {
                 let done = stack.pop().ok_or_else(damaged)?;
                 stack.last_mut().ok_or_else(damaged)?.inside.push(done);
             }
             Event::Text(t) => {
-                stack.last_mut().ok_or_else(damaged)?.text.push_str(&String::from_utf8_lossy(&t));
+                stack
+                    .last_mut()
+                    .ok_or_else(damaged)?
+                    .text
+                    .push_str(&String::from_utf8_lossy(&t));
             }
             Event::Eof => break,
             _ => {}
@@ -529,11 +635,21 @@ impl<'a> Collada<'a> {
     fn shape(&mut self, shape: &'a Tag, m: &Matrix) -> Result<(), Error> {
         for mesh in shape.all("mesh") {
             for part in &mesh.inside {
-                if !matches!(part.name.as_str(), "triangles" | "polylist" | "polygons" | "trifans" | "tristrips") {
+                if !matches!(
+                    part.name.as_str(),
+                    "triangles" | "polylist" | "polygons" | "trifans" | "tristrips"
+                ) {
                     continue;
                 }
-                let step = part.all("input").filter_map(|i| i.get("offset").parse::<usize>().ok()).max().unwrap_or(0) + 1;
-                let Some(input) = part.all("input").find(|i| i.get("semantic") == "VERTEX") else { continue };
+                let step = part
+                    .all("input")
+                    .filter_map(|i| i.get("offset").parse::<usize>().ok())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let Some(input) = part.all("input").find(|i| i.get("semantic") == "VERTEX") else {
+                    continue;
+                };
                 let offset: usize = input.get("offset").parse().unwrap_or(0);
                 let source = self
                     .of(input.get("source"))
@@ -592,7 +708,14 @@ fn collada(d: &[u8]) -> Result<Drawing, Error> {
             _ => {}
         }
     });
-    let mut reader = Collada { ids, placed: 0, out: Drawing { z_up, ..Default::default() } };
+    let mut reader = Collada {
+        ids,
+        placed: 0,
+        out: Drawing {
+            z_up,
+            ..Default::default()
+        },
+    };
     if let Some(scene) = scenes.first() {
         for node in scene.all("node") {
             reader.node(node, &UNMOVED, 0)?;
@@ -604,7 +727,10 @@ fn collada(d: &[u8]) -> Result<Drawing, Error> {
 /// Shapes are lists of corner numbers, each face ended by -1.
 fn indexed(points: &[Point], order: &[f64], out: &mut Drawing) -> Result<(), Error> {
     for face in order.split(|&i| i < 0.0) {
-        let face: Vec<Point> = face.iter().filter_map(|&i| points.get(i as usize).copied()).collect();
+        let face: Vec<Point> = face
+            .iter()
+            .filter_map(|&i| points.get(i as usize).copied())
+            .collect();
         out.face(&face)?;
     }
     Ok(())
@@ -631,7 +757,12 @@ fn solid(kind: &str, size: [f64; 3], m: &Matrix, out: &mut Drawing) -> Result<()
                     (p[a], p[b], p[c]) = (side, u, v);
                     at([p[0] * x, p[1] * y, p[2] * z])
                 };
-                out.face(&[corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)])?;
+                out.face(&[
+                    corner(-1.0, -1.0),
+                    corner(1.0, -1.0),
+                    corner(1.0, 1.0),
+                    corner(-1.0, 1.0),
+                ])?;
             }
         }
         return Ok(());
@@ -653,32 +784,54 @@ fn solid(kind: &str, size: [f64; 3], m: &Matrix, out: &mut Drawing) -> Result<()
                 let (s, c) = (i as f64 / ROUND as f64 * std::f64::consts::TAU).sin_cos();
                 at([c * w * x, h * y, s * w * z])
             };
-            out.face(&[corner(pair[0], i), corner(pair[0], i + 1), corner(pair[1], i + 1), corner(pair[1], i)])?;
+            out.face(&[
+                corner(pair[0], i),
+                corner(pair[0], i + 1),
+                corner(pair[1], i + 1),
+                corner(pair[1], i),
+            ])?;
         }
     }
     Ok(())
 }
 
 /// A flat outline carried along a path.
-fn extruded(outline: &[f64], spine: &[f64], sizes: &[f64], m: &Matrix, out: &mut Drawing) -> Result<(), Error> {
+fn extruded(
+    outline: &[f64],
+    spine: &[f64],
+    sizes: &[f64],
+    m: &Matrix,
+    out: &mut Drawing,
+) -> Result<(), Error> {
     let square = [1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
     let outline = if outline.is_empty() { &square } else { outline };
-    let spine: Vec<[f64; 3]> = if spine.is_empty() { &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0] } else { spine }
-        .chunks_exact(3)
-        .map(|p| [p[0], p[1], p[2]])
-        .collect();
+    let spine: Vec<[f64; 3]> = if spine.is_empty() {
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    } else {
+        spine
+    }
+    .chunks_exact(3)
+    .map(|p| [p[0], p[1], p[2]])
+    .collect();
     let mut rings: Vec<Vec<Point>> = Vec::new();
     let mut side = [1.0, 0.0, 0.0];
     for (i, p) in spine.iter().enumerate() {
-        let (a, b) = (spine[i.saturating_sub(1)], spine[(i + 1).min(spine.len() - 1)]);
-        let up = crate::models::unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]).unwrap_or([0.0, 1.0, 0.0]);
+        let (a, b) = (
+            spine[i.saturating_sub(1)],
+            spine[(i + 1).min(spine.len() - 1)],
+        );
+        let up =
+            crate::models::unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]).unwrap_or([0.0, 1.0, 0.0]);
         // Turned as little as possible from one ring to the next.
         let front = crate::models::unit(cross(side, up))
             .or_else(|| crate::models::unit(cross([0.0, 0.0, -1.0], up)))
             .unwrap_or([0.0, 0.0, 1.0]);
         side = cross(up, front);
         let n = if sizes.len() >= (i + 1) * 2 { i * 2 } else { 0 };
-        let (sx, sz) = (sizes.get(n).copied().unwrap_or(1.0), sizes.get(n + 1).copied().unwrap_or(1.0));
+        let (sx, sz) = (
+            sizes.get(n).copied().unwrap_or(1.0),
+            sizes.get(n + 1).copied().unwrap_or(1.0),
+        );
         rings.push(
             outline
                 .chunks_exact(2)
@@ -728,7 +881,10 @@ fn x3d(d: &[u8]) -> Result<Drawing, Error> {
         match t.name.as_str() {
             "Transform" => {
                 let r = numbers(t.get("rotation"));
-                m = multiply(&m, &placing(read("translation", 0.0), &r, read("scale", 1.0)));
+                m = multiply(
+                    &m,
+                    &placing(read("translation", 0.0), &r, read("scale", 1.0)),
+                );
             }
             "IndexedFaceSet" | "IndexedTriangleSet" | "TriangleSet" | "IndexedLineSet" => {
                 let points: Vec<Point> = t
@@ -744,7 +900,9 @@ fn x3d(d: &[u8]) -> Result<Drawing, Error> {
                     "IndexedLineSet" => {
                         for path in numbers(t.get("coordIndex")).split(|&i| i < 0.0) {
                             for w in path.windows(2) {
-                                if let (Some(&a), Some(&b)) = (points.get(w[0] as usize), points.get(w[1] as usize)) {
+                                if let (Some(&a), Some(&b)) =
+                                    (points.get(w[0] as usize), points.get(w[1] as usize))
+                                {
                                     out.lines.push([a, b]);
                                 }
                             }
@@ -757,7 +915,10 @@ fn x3d(d: &[u8]) -> Result<Drawing, Error> {
                     }
                     _ => {
                         for f in numbers(t.get("index")).chunks_exact(3) {
-                            let f: Vec<Point> = f.iter().filter_map(|&i| points.get(i as usize).copied()).collect();
+                            let f: Vec<Point> = f
+                                .iter()
+                                .filter_map(|&i| points.get(i as usize).copied())
+                                .collect();
                             out.face(&f)?;
                         }
                     }
@@ -768,11 +929,25 @@ fn x3d(d: &[u8]) -> Result<Drawing, Error> {
                 extruded(&n("crossSection"), &n("spine"), &n("scale"), &m, out)?;
             }
             "Box" => solid("Box", read("size", 2.0), &m, out)?,
-            "Sphere" => solid("Sphere", [2.0 * t.get("radius").parse().unwrap_or(1.0); 3], &m, out)?,
+            "Sphere" => solid(
+                "Sphere",
+                [2.0 * t.get("radius").parse().unwrap_or(1.0); 3],
+                &m,
+                out,
+            )?,
             "Cylinder" | "Cone" => {
-                let r = t.get(if t.name == "Cone" { "bottomRadius" } else { "radius" });
+                let r = t.get(if t.name == "Cone" {
+                    "bottomRadius"
+                } else {
+                    "radius"
+                });
                 let r = 2.0 * r.parse().unwrap_or(1.0);
-                solid(&t.name, [r, t.get("height").parse().unwrap_or(2.0), r], &m, out)?;
+                solid(
+                    &t.name,
+                    [r, t.get("height").parse().unwrap_or(2.0), r],
+                    &m,
+                    out,
+                )?;
             }
             _ => {}
         }
@@ -865,7 +1040,11 @@ impl Vrml<'_> {
         if depth > 60 || self.words.next()? != "{" {
             return None;
         }
-        let mut out = Thing { kind, named, ..Default::default() };
+        let mut out = Thing {
+            kind,
+            named,
+            ..Default::default()
+        };
         self.fields(&mut out, depth + 1)?;
         Some(out)
     }
@@ -899,7 +1078,13 @@ fn vrml(d: &[u8]) -> Result<Drawing, Error> {
     let mut root = Thing::default();
     let _ = reader.fields(&mut root, 0);
 
-    fn walk(t: &Thing, m: &Matrix, depth: u32, seen: &mut usize, out: &mut Drawing) -> Result<(), Error> {
+    fn walk(
+        t: &Thing,
+        m: &Matrix,
+        depth: u32,
+        seen: &mut usize,
+        out: &mut Drawing,
+    ) -> Result<(), Error> {
         *seen += 1;
         if depth > 64 || *seen > 500_000 {
             return Err(too_many());
@@ -910,9 +1095,16 @@ fn vrml(d: &[u8]) -> Result<Drawing, Error> {
         let mut m = *m;
         match t.kind.as_str() {
             "Transform" => {
-                let here = placing(triple("translation", 0.0), list("rotation"), triple("scale", 1.0));
+                let here = placing(
+                    triple("translation", 0.0),
+                    list("rotation"),
+                    triple("scale", 1.0),
+                );
                 let c = triple("center", 0.0);
-                m = multiply(&multiply(&multiply(&m, &moved(c)), &here), &moved(c.map(|v| -v)));
+                m = multiply(
+                    &multiply(&multiply(&m, &moved(c)), &here),
+                    &moved(c.map(|v| -v)),
+                );
             }
             "IndexedFaceSet" => {
                 let points: Vec<Point> = t
@@ -948,7 +1140,14 @@ fn vrml(d: &[u8]) -> Result<Drawing, Error> {
 // ---- 3DS and LightWave ----
 
 fn studio(d: &[u8]) -> Result<Drawing, Error> {
-    fn chunks(d: &[u8], mut at: usize, end: usize, points: &mut Vec<Point>, out: &mut Drawing, depth: u32) -> Result<(), Error> {
+    fn chunks(
+        d: &[u8],
+        mut at: usize,
+        end: usize,
+        points: &mut Vec<Point>,
+        out: &mut Drawing,
+        depth: u32,
+    ) -> Result<(), Error> {
         while let (Some(kind), Some(size)) = (d.le16(at), d.le32(at + 2)) {
             let next = at.saturating_add(size as usize).min(end);
             if at >= end || size < 6 || depth > 16 {
@@ -959,7 +1158,9 @@ fn studio(d: &[u8]) -> Result<Drawing, Error> {
                 0x4d4d | 0x3d3d | 0x4100 => chunks(d, body, next, points, out, depth + 1)?,
                 // An object: its name, then its parts.
                 0x4000 => {
-                    let name = d.get(body..next).and_then(|n| n.iter().position(|&c| c == 0));
+                    let name = d
+                        .get(body..next)
+                        .and_then(|n| n.iter().position(|&c| c == 0));
                     if let Some(name) = name {
                         points.clear();
                         chunks(d, body + name + 1, next, points, out, depth + 1)?;
@@ -974,7 +1175,11 @@ fn studio(d: &[u8]) -> Result<Drawing, Error> {
                 }
                 0x4120 => {
                     for i in 0..usize::from(d.le16(body).unwrap_or(0)) {
-                        let corner = |n: usize| points.get(usize::from(d.le16(body + 2 + i * 8 + n * 2)?)).copied();
+                        let corner = |n: usize| {
+                            points
+                                .get(usize::from(d.le16(body + 2 + i * 8 + n * 2)?))
+                                .copied()
+                        };
                         if let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) {
                             out.face(&[a, b, c])?;
                         }
@@ -986,7 +1191,10 @@ fn studio(d: &[u8]) -> Result<Drawing, Error> {
         }
         Ok(())
     }
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     chunks(d, 0, d.len(), &mut Vec::new(), &mut out, 0)?;
     Ok(out)
 }
@@ -997,7 +1205,9 @@ fn lightwave(d: &[u8]) -> Result<Drawing, Error> {
     let mut points: Vec<Point> = Vec::new();
     let mut at = 12;
     while let Some(size) = d.be32(at + 4).map(|v| v as usize) {
-        let body = d.get(at + 8..d.len().min((at + 8).saturating_add(size))).ok_or_else(damaged)?;
+        let body = d
+            .get(at + 8..d.len().min((at + 8).saturating_add(size)))
+            .ok_or_else(damaged)?;
         match &d[at..at + 4] {
             b"PNTS" => {
                 points = body
@@ -1015,7 +1225,9 @@ fn lightwave(d: &[u8]) -> Result<Drawing, Error> {
                     p += 2;
                     let mut face = Vec::new();
                     for _ in 0..n & 0x3ff {
-                        let Some(mut i) = body.be16(p).map(usize::from) else { break };
+                        let Some(mut i) = body.be16(p).map(usize::from) else {
+                            break;
+                        };
                         p += 2;
                         // Numbers past 65,279 take four bytes.
                         if !old && i >= 0xff00 {
@@ -1033,7 +1245,10 @@ fn lightwave(d: &[u8]) -> Result<Drawing, Error> {
             }
             _ => {}
         }
-        at = at.saturating_add(8).saturating_add(size).next_multiple_of(2);
+        at = at
+            .saturating_add(8)
+            .saturating_add(size)
+            .next_multiple_of(2);
     }
     Ok(out)
 }
@@ -1042,7 +1257,10 @@ fn lightwave(d: &[u8]) -> Result<Drawing, Error> {
 
 fn usd(d: &[u8]) -> Result<Drawing, Error> {
     let text = String::from_utf8_lossy(d);
-    let mut out = Drawing { z_up: text.contains("upAxis = \"Z\""), ..Default::default() };
+    let mut out = Drawing {
+        z_up: text.contains("upAxis = \"Z\""),
+        ..Default::default()
+    };
     struct Level {
         kind: String,
         own: Matrix,
@@ -1070,7 +1288,10 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
         let line = line.trim();
-        let mut value = line.split_once('=').map(|v| v.1.trim().to_string()).unwrap_or_default();
+        let mut value = line
+            .split_once('=')
+            .map(|v| v.1.trim().to_string())
+            .unwrap_or_default();
         // Lists may run on over many lines.
         if value.starts_with('[') && !value.contains(']') {
             for more in lines.by_ref() {
@@ -1084,9 +1305,17 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
         let list = || numbers(&value.replace(['[', ']', '(', ')'], " "));
         let mut words = line.split_whitespace();
         match words.next() {
-            Some("def") => kind = words.next().filter(|w| !w.starts_with('"')).unwrap_or("").to_string(),
+            Some("def") => {
+                kind = words
+                    .next()
+                    .filter(|w| !w.starts_with('"'))
+                    .unwrap_or("")
+                    .to_string()
+            }
             Some("{") => {
-                let parent = stack.last().map_or(UNMOVED, |l| multiply(&l.parent, &l.own));
+                let parent = stack
+                    .last()
+                    .map_or(UNMOVED, |l| multiply(&l.parent, &l.own));
                 if stack.len() > 100 {
                     return Err(too_many());
                 }
@@ -1097,12 +1326,16 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
                 let m = multiply(&l.parent, &l.own);
                 match l.kind.as_str() {
                     "Mesh" => {
-                        let points: Vec<Point> = l.points.iter().map(|&p| single(transform(&m, p))).collect();
+                        let points: Vec<Point> =
+                            l.points.iter().map(|&p| single(transform(&m, p))).collect();
                         let mut rest = l.order.as_slice();
                         for &n in &l.counts {
                             let (face, after) = rest.split_at((n as usize).min(rest.len()));
                             rest = after;
-                            let face: Vec<Point> = face.iter().filter_map(|&i| points.get(i as usize).copied()).collect();
+                            let face: Vec<Point> = face
+                                .iter()
+                                .filter_map(|&i| points.get(i as usize).copied())
+                                .collect();
                             out.face(&face)?;
                         }
                     }
@@ -1118,7 +1351,13 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
             }
             _ => {}
         }
-        let name = line.split('=').next().unwrap_or("").split_whitespace().last().unwrap_or("");
+        let name = line
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .last()
+            .unwrap_or("");
         let Some(l) = stack.last_mut() else { break };
         match name {
             "points" => l.points = list().chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect(),
@@ -1136,7 +1375,9 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
             }
             _ if name.starts_with("xformOp:") => {
                 let n = list();
-                let axis = |a: &str| [0, 1, 2].map(|i| f64::from(u8::from(a.as_bytes().get(i) == Some(&b'1'))));
+                let axis = |a: &str| {
+                    [0, 1, 2].map(|i| f64::from(u8::from(a.as_bytes().get(i) == Some(&b'1'))))
+                };
                 let m = match (name.split(':').nth(1).unwrap_or(""), n.as_slice()) {
                     ("translate", &[x, y, z]) => moved([x, y, z]),
                     ("scale", &[x, y, z]) => scaled([x, y, z]),
@@ -1145,7 +1386,10 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
                     ("rotateZ", &[a]) => turn(axis("001"), a.to_radians()),
                     ("rotateXYZ", &[x, y, z]) => multiply(
                         &turn(axis("001"), z.to_radians()),
-                        &multiply(&turn(axis("010"), y.to_radians()), &turn(axis("100"), x.to_radians())),
+                        &multiply(
+                            &turn(axis("010"), y.to_radians()),
+                            &turn(axis("100"), x.to_radians()),
+                        ),
                     ),
                     ("orient", &[w, x, y, z]) => turn([x, y, z], 2.0 * w.clamp(-1.0, 1.0).acos()),
                     ("transform", n) if n.len() == 16 => std::array::from_fn(|i| n[i]),
@@ -1162,7 +1406,10 @@ fn usd(d: &[u8]) -> Result<Drawing, Error> {
 // ---- Blocks and points ----
 
 fn voxels(d: &[u8]) -> Result<Drawing, Error> {
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     let mut across = 0.0;
     let mut at = 20;
     let mut wide = 0.0;
@@ -1223,7 +1470,10 @@ fn cloud(points: impl Iterator<Item = [f64; 3]>) -> Result<Drawing, Error> {
             break;
         }
     }
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     out.dots(&near);
     Ok(out)
 }
@@ -1241,10 +1491,12 @@ fn las(d: &[u8]) -> Option<Result<Drawing, Error>> {
     let (scale, offset) = (part(131)?, part(155)?);
     let points = d.get(start..)?;
     let skip = (points.len() / step).div_ceil(MAX_LINES).max(1);
-    Some(cloud(points.chunks_exact(step).step_by(skip).filter_map(|p| {
-        let v = |i: usize| Some(f64::from(p.le32(i * 4)? as i32) * scale[i] + offset[i]);
-        Some([v(0)?, v(1)?, v(2)?])
-    })))
+    Some(cloud(points.chunks_exact(step).step_by(skip).filter_map(
+        |p| {
+            let v = |i: usize| Some(f64::from(p.le32(i * 4)? as i32) * scale[i] + offset[i]);
+            Some([v(0)?, v(1)?, v(2)?])
+        },
+    )))
 }
 
 fn pcd(d: &[u8]) -> Option<Result<Drawing, Error>> {
@@ -1253,11 +1505,19 @@ fn pcd(d: &[u8]) -> Option<Result<Drawing, Error>> {
     let end = at + memchr::memchr(b'\n', &d[at..])?;
     let body = &d[end + 1..];
     let get = |k: &str| -> Vec<&str> {
-        head.lines().find_map(|l| l.strip_prefix(k)).map(|l| l.split_whitespace().collect()).unwrap_or_default()
+        head.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .map(|l| l.split_whitespace().collect())
+            .unwrap_or_default()
     };
     let (names, sizes, counts) = (get("FIELDS "), get("SIZE "), get("COUNT "));
-    let places: Vec<usize> = ["x", "y", "z"].iter().filter_map(|n| names.iter().position(|f| f == n)).collect();
-    let &[x, y, z] = places.as_slice() else { return None };
+    let places: Vec<usize> = ["x", "y", "z"]
+        .iter()
+        .filter_map(|n| names.iter().position(|f| f == n))
+        .collect();
+    let &[x, y, z] = places.as_slice() else {
+        return None;
+    };
     match d[at + 5..end].trim_ascii() {
         b"ascii" => Some(cloud(body.split(|&c| c == b'\n').filter_map(|l| {
             let v: Vec<f64> = tokens(l).map(|w| w.parse().unwrap_or(f64::NAN)).collect();
@@ -1277,7 +1537,11 @@ fn pcd(d: &[u8]) -> Option<Result<Drawing, Error>> {
             Some(cloud(body.chunks_exact(step).filter_map(|p| {
                 let v = |i: usize| {
                     let (at, double) = *places.get(i)?;
-                    if double { p.f64(at) } else { p.f32(at).map(f64::from) }
+                    if double {
+                        p.f64(at)
+                    } else {
+                        p.f32(at).map(f64::from)
+                    }
                 };
                 Some([v(x)?, v(y)?, v(z)?])
             })))
@@ -1299,7 +1563,11 @@ fn xyz(d: &[u8]) -> Result<Drawing, Error> {
         let atom = words.next_if(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()));
         let v: Vec<f64> = words.map_while(|w| w.parse().ok()).take(3).collect();
         if let Ok(p) = <[f64; 3]>::try_from(v) {
-            if atom.is_some() { atoms.push(p) } else { points.push(p) }
+            if atom.is_some() {
+                atoms.push(p)
+            } else {
+                points.push(p)
+            }
         }
     }
     if atoms.is_empty() {
@@ -1328,10 +1596,17 @@ fn xyz(d: &[u8]) -> Result<Drawing, Error> {
 fn track_of(a: [f64; 2], b: [f64; 2], width: f64, out: &mut Drawing) -> Result<(), Error> {
     let way = (b[1] - a[1]).atan2(b[0] - a[0]);
     let mut edge = Vec::with_capacity(18);
-    for (end, from) in [(b, way - std::f64::consts::FRAC_PI_2), (a, way + std::f64::consts::FRAC_PI_2)] {
+    for (end, from) in [
+        (b, way - std::f64::consts::FRAC_PI_2),
+        (a, way + std::f64::consts::FRAC_PI_2),
+    ] {
         for i in 0..=8 {
             let (s, c) = (from + f64::from(i) * std::f64::consts::PI / 8.0).sin_cos();
-            edge.push([(end[0] + c * width / 2.0) as f32, (end[1] + s * width / 2.0) as f32, 0.0]);
+            edge.push([
+                (end[0] + c * width / 2.0) as f32,
+                (end[1] + s * width / 2.0) as f32,
+                0.0,
+            ]);
         }
     }
     out.face(&edge)
@@ -1350,11 +1625,15 @@ fn area(mut p: Vec<[f64; 2]>, out: &mut Drawing) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    let around: f64 = (0..p.len()).map(|i| {
-        let q = p[(i + 1) % p.len()];
-        p[i][0] * q[1] - q[0] * p[i][1]
-    }).sum();
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let around: f64 = (0..p.len())
+        .map(|i| {
+            let q = p[(i + 1) % p.len()];
+            p[i][0] * q[1] - q[0] * p[i][1]
+        })
+        .sum();
     if around < 0.0 {
         p.reverse();
     }
@@ -1365,7 +1644,12 @@ fn area(mut p: Vec<[f64; 2]>, out: &mut Drawing) -> Result<(), Error> {
             let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
             cross(a, b, c) > 0.0
                 && !p.iter().any(|&q| {
-                    q != a && q != b && q != c && cross(a, b, q) >= 0.0 && cross(b, c, q) >= 0.0 && cross(c, a, q) >= 0.0
+                    q != a
+                        && q != b
+                        && q != c
+                        && cross(a, b, q) >= 0.0
+                        && cross(b, c, q) >= 0.0
+                        && cross(c, a, q) >= 0.0
                 })
         });
         let i = ear.unwrap_or(0);
@@ -1384,7 +1668,10 @@ fn gerber(d: &[u8]) -> Result<Drawing, Error> {
     if !text.contains("%FS") && !text.contains("%ADD") {
         return Err(failed("not a circuit board layer"));
     }
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     // Apertures: what they are and their sizes.
     let mut shapes: HashMap<u32, (String, Vec<f64>)> = HashMap::new();
     let mut macros: HashMap<String, f64> = HashMap::new();
@@ -1396,7 +1683,11 @@ fn gerber(d: &[u8]) -> Result<Drawing, Error> {
         if let Some(f) = c.strip_prefix("FS") {
             trailing = f.starts_with('T');
             if let Some(i) = f.find('X') {
-                let n = |at: usize| f.as_bytes().get(i + at).map_or(0, |b| i32::from(b.wrapping_sub(b'0')).min(9));
+                let n = |at: usize| {
+                    f.as_bytes()
+                        .get(i + at)
+                        .map_or(0, |b| i32::from(b.wrapping_sub(b'0')).min(9))
+                };
                 decimals = n(2);
                 digits = n(1) + n(2);
             }
@@ -1430,7 +1721,10 @@ fn gerber(d: &[u8]) -> Result<Drawing, Error> {
             let letter = bytes[at];
             let start = at + 1;
             at = start;
-            while bytes.get(at).is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')) {
+            while bytes
+                .get(at)
+                .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
+            {
                 at += 1;
             }
             let word = std::str::from_utf8(&bytes[start..at]).unwrap_or("");
@@ -1462,13 +1756,20 @@ fn gerber(d: &[u8]) -> Result<Drawing, Error> {
                 _ => break,
             }
         }
-        let moves = c.contains(['X', 'Y']) && !c.starts_with(|c: char| !matches!(c, 'G' | 'X' | 'Y' | 'D' | 'N'));
+        let moves = c.contains(['X', 'Y'])
+            && !c.starts_with(|c: char| !matches!(c, 'G' | 'X' | 'Y' | 'D' | 'N'));
         if act.is_none() && !moves {
             continue;
         }
         op = act.unwrap_or(op);
-        let (kind, sizes) = shapes.get(&tool).cloned().unwrap_or(("C".into(), vec![0.0]));
-        let size = sizes.first().copied().unwrap_or_else(|| macros.get(&kind).copied().unwrap_or(0.0));
+        let (kind, sizes) = shapes
+            .get(&tool)
+            .cloned()
+            .unwrap_or(("C".into(), vec![0.0]));
+        let size = sizes
+            .first()
+            .copied()
+            .unwrap_or_else(|| macros.get(&kind).copied().unwrap_or(0.0));
         match op {
             1 => {
                 let mut path = vec![now];
@@ -1515,7 +1816,12 @@ fn gerber(d: &[u8]) -> Result<Drawing, Error> {
                     "O" => {
                         let (thin, d) = (size.min(h), (size - h).abs() / 2.0);
                         let d = if size > h { [d, 0.0] } else { [0.0, d] };
-                        track_of([to[0] - d[0], to[1] - d[1]], [to[0] + d[0], to[1] + d[1]], thin, &mut out)?;
+                        track_of(
+                            [to[0] - d[0], to[1] - d[1]],
+                            [to[0] + d[0], to[1] + d[1]],
+                            thin,
+                            &mut out,
+                        )?;
                     }
                     _ => track_of(to, to, size, &mut out)?,
                 }
@@ -1528,7 +1834,10 @@ fn gerber(d: &[u8]) -> Result<Drawing, Error> {
 
 fn drill(d: &[u8]) -> Result<Drawing, Error> {
     let text = String::from_utf8_lossy(d);
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     let mut sizes: HashMap<u32, f64> = HashMap::new();
     let metric = text.contains("METRIC") || text.contains("M71");
     let mut size = 0.0;
@@ -1536,9 +1845,16 @@ fn drill(d: &[u8]) -> Result<Drawing, Error> {
     for line in text.lines().map(str::trim) {
         let value = |letter: char| -> Option<f64> {
             let rest = line.split_once(letter)?.1;
-            let word: String = rest.chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
+            let word: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
+                .collect();
             let v: f64 = word.parse().ok()?;
-            Some(if word.contains('.') || matches!(letter, 'T' | 'C') { v } else { v / if metric { 1e3 } else { 1e4 } })
+            Some(if word.contains('.') || matches!(letter, 'T' | 'C') {
+                v
+            } else {
+                v / if metric { 1e3 } else { 1e4 }
+            })
         };
         if line.starts_with('T') {
             let tool = value('T').unwrap_or(0.0) as u32;
@@ -1556,21 +1872,33 @@ fn drill(d: &[u8]) -> Result<Drawing, Error> {
 
 fn plotter(d: &[u8]) -> Result<Drawing, Error> {
     let text = String::from_utf8_lossy(d);
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     let (mut now, mut down, mut relative) = ([0.0f64; 2], false, false);
-    for command in text.split([';', '\n', '\x1b']).map(str::trim).filter(|c| c.is_char_boundary(2) && c.len() >= 2) {
+    for command in text
+        .split([';', '\n', '\x1b'])
+        .map(str::trim)
+        .filter(|c| c.is_char_boundary(2) && c.len() >= 2)
+    {
         let (name, rest) = command.split_at(2);
         let n = numbers(rest);
-        let mut go = |points: &[f64], down: bool, relative: bool, now: &mut [f64; 2]| -> Result<(), Error> {
-            for p in points.chunks_exact(2) {
-                let to = if relative { [now[0] + p[0], now[1] + p[1]] } else { [p[0], p[1]] };
-                if down {
-                    out.line([now[0], now[1], 0.0], [to[0], to[1], 0.0])?;
+        let mut go =
+            |points: &[f64], down: bool, relative: bool, now: &mut [f64; 2]| -> Result<(), Error> {
+                for p in points.chunks_exact(2) {
+                    let to = if relative {
+                        [now[0] + p[0], now[1] + p[1]]
+                    } else {
+                        [p[0], p[1]]
+                    };
+                    if down {
+                        out.line([now[0], now[1], 0.0], [to[0], to[1], 0.0])?;
+                    }
+                    *now = to;
                 }
-                *now = to;
-            }
-            Ok(())
-        };
+                Ok(())
+            };
         match name {
             "PU" | "PD" => {
                 down = name == "PD";
@@ -1590,11 +1918,20 @@ fn plotter(d: &[u8]) -> Result<Drawing, Error> {
                 now = c;
             }
             "AA" | "AR" if n.len() >= 3 => {
-                let c = if name == "AR" { [now[0] + n[0], now[1] + n[1]] } else { [n[0], n[1]] };
+                let c = if name == "AR" {
+                    [now[0] + n[0], now[1] + n[1]]
+                } else {
+                    [n[0], n[1]]
+                };
                 let (x, y) = (now[0] - c[0], now[1] - c[1]);
                 for i in 1..=32 {
                     let (s, k) = (n[2].to_radians() * f64::from(i) / 32.0).sin_cos();
-                    go(&[c[0] + x * k - y * s, c[1] + x * s + y * k], down, false, &mut now)?;
+                    go(
+                        &[c[0] + x * k - y * s, c[1] + x * s + y * k],
+                        down,
+                        false,
+                        &mut now,
+                    )?;
                 }
             }
             _ => {}
@@ -1607,7 +1944,12 @@ fn plotter(d: &[u8]) -> Result<Drawing, Error> {
 
 /// Whether places are in degrees, to be drawn with north up and true to shape.
 fn flatten(lines: Vec<Vec<[f64; 2]>>) -> Result<Drawing, Error> {
-    let all = || lines.iter().flatten().filter(|p| p[0].is_finite() && p[1].is_finite());
+    let all = || {
+        lines
+            .iter()
+            .flatten()
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
+    };
     let degrees = all().all(|p| p[0].abs() <= 360.0 && p[1].abs() <= 90.0);
     let mut low = [f64::MAX; 2];
     let mut high = [f64::MIN; 2];
@@ -1619,9 +1961,16 @@ fn flatten(lines: Vec<Vec<[f64; 2]>>) -> Result<Drawing, Error> {
     }
     let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
     // A degree of longitude is shorter away from the equator.
-    let squeeze = if degrees { middle[1].to_radians().cos().max(0.2) } else { 1.0 };
+    let squeeze = if degrees {
+        middle[1].to_radians().cos().max(0.2)
+    } else {
+        1.0
+    };
     let place = |p: &[f64; 2]| [(p[0] - middle[0]) * squeeze, p[1] - middle[1], 0.0];
-    let mut out = Drawing { z_up: true, ..Default::default() };
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
     let mark = (high[0] - low[0]).max(high[1] - low[1]).max(1e-3) / 200.0;
     for line in &lines {
         if let [p] = line.as_slice() {
@@ -1654,13 +2003,25 @@ fn map_shapes(d: &[u8]) -> Result<Drawing, Error> {
                 let first = body + 44 + parts.min(d.len()) * 4;
                 for i in 0..parts.min(d.len() / 4) {
                     let from = d.le32(body + 44 + i * 4).unwrap_or(0) as usize;
-                    let to = if i + 1 < parts { d.le32(body + 48 + i * 4).unwrap_or(0) as usize } else { count };
-                    lines.push((from..to).map_while(|n| point(first.checked_add(n.checked_mul(16)?)?)).collect());
+                    let to = if i + 1 < parts {
+                        d.le32(body + 48 + i * 4).unwrap_or(0) as usize
+                    } else {
+                        count
+                    };
+                    lines.push(
+                        (from..to)
+                            .map_while(|n| point(first.checked_add(n.checked_mul(16)?)?))
+                            .collect(),
+                    );
                 }
             }
             8 => {
                 let count = d.le32(body + 36).unwrap_or(0) as usize;
-                lines.extend((0..count).map_while(|n| point(body + 40 + n * 16)).map(|p| vec![p]));
+                lines.extend(
+                    (0..count)
+                        .map_while(|n| point(body + 40 + n * 16))
+                        .map(|p| vec![p]),
+                );
             }
             _ => {}
         }
@@ -1674,8 +2035,13 @@ fn map_shapes(d: &[u8]) -> Result<Drawing, Error> {
 
 fn geojson(d: &[u8]) -> Result<Drawing, Error> {
     fn gather(v: &Value, single: &mut Vec<[f64; 2]>, lines: &mut Vec<Vec<[f64; 2]>>, depth: u32) {
-        let Some(list) = v.as_array().filter(|_| depth < 16) else { return };
-        if let (Some(x), Some(y)) = (list.first().and_then(Value::as_f64), list.get(1).and_then(Value::as_f64)) {
+        let Some(list) = v.as_array().filter(|_| depth < 16) else {
+            return;
+        };
+        if let (Some(x), Some(y)) = (
+            list.first().and_then(Value::as_f64),
+            list.get(1).and_then(Value::as_f64),
+        ) {
             single.push([x, y]);
             return;
         }
@@ -1740,4 +2106,118 @@ fn track(d: &[u8]) -> Result<Drawing, Error> {
         _ => {}
     });
     flatten(lines)
+}
+
+// ---- MicroStation ----
+
+/// Whether this is a drawing from MicroStation 7 or before, which is a plain
+/// list of shapes; later ones are closed.
+pub(crate) fn is_old_dgn(d: &[u8]) -> bool {
+    matches!(d.get(..4), Some([8, 9, 0xfe, 2] | [0xc8, 9, 0xfe, 2]))
+}
+
+pub(crate) fn dgn(d: &[u8]) -> Result<Drawing, Error> {
+    let mut out = Drawing {
+        z_up: true,
+        ..Default::default()
+    };
+    let deep = d[0] & 0x40 != 0;
+    // Whole numbers have their halves the wrong way round.
+    let whole = |at: usize| {
+        Some(f64::from(
+            (u32::from(d.le16(at)?) << 16 | u32::from(d.le16(at + 2)?)) as i32,
+        ))
+    };
+    // Fractions are as the VAX wrote them.
+    let fraction = |at: usize| -> Option<f64> {
+        let a = d.le16(at)?;
+        let exponent = i32::from(a >> 7 & 255);
+        if exponent == 0 {
+            return Some(0.0);
+        }
+        let mut m = u64::from(a & 127) | 128;
+        for i in 1..4 {
+            m = m << 16 | u64::from(d.le16(at + i * 2)?);
+        }
+        let v = m as f64 / 2f64.powi(56) * 2f64.powi(exponent - 128);
+        Some(if a & 0x8000 != 0 { -v } else { v })
+    };
+    let step = if deep { 12 } else { 8 };
+    let point = |at: usize| Some([whole(at)?, whole(at + 4)?, 0.0]);
+    let mut at = 0;
+    while let (Some(&level), Some(&kind), Some(words)) = (d.get(at), d.get(at + 1), d.le16(at + 2))
+    {
+        if level == 0xff && kind == 0xff {
+            break;
+        }
+        let next = at + 4 + usize::from(words) * 2;
+        let (deleted, kind) = (kind & 0x80 != 0, kind & 0x7f);
+        // Level 0 holds settings, and shapes marked on their first byte are
+        // parts of stored symbols, which are drawn where they are used.
+        let mut draw = || -> Option<Result<(), Error>> {
+            Some(match kind {
+                3 => out.line(point(at + 36)?, point(at + 36 + step)?),
+                4 | 6 | 11 | 21 => {
+                    let n = usize::from(d.le16(at + 36)?);
+                    let points: Option<Vec<_>> = (0..n.min(1000))
+                        .map(|i| point(at + 38 + i * step))
+                        .collect();
+                    let mut points = points?;
+                    if kind == 11 && points.len() > 4 {
+                        // Two at each end only set the direction.
+                        points = points[2..points.len() - 2].to_vec();
+                    }
+                    out.path(&points)
+                }
+                15 | 16 => {
+                    // An arc says where it starts and how far it goes.
+                    let mut p = at + 36;
+                    let (mut from, mut sweep) = (0.0, std::f64::consts::TAU);
+                    if kind == 16 {
+                        let angle = |v: f64| (v / 360_000.0).to_radians();
+                        from = angle(whole(p)?);
+                        let raw = u32::from(d.le16(p + 4)?) << 16 | u32::from(d.le16(p + 6)?);
+                        let size = angle(f64::from(raw & 0x7fff_ffff));
+                        sweep = match (size == 0.0, raw >> 31) {
+                            (true, _) => std::f64::consts::TAU,
+                            (_, 1) => -size,
+                            _ => size,
+                        };
+                        p += 8;
+                    }
+                    let (a, b) = (fraction(p)?, fraction(p + 8)?);
+                    p += 16;
+                    let (turned, centre) = if deep {
+                        (0.0, [fraction(p + 16)?, fraction(p + 24)?])
+                    } else {
+                        (
+                            (whole(p)? / 360_000.0).to_radians(),
+                            [fraction(p + 4)?, fraction(p + 12)?],
+                        )
+                    };
+                    let (ts, tc) = turned.sin_cos();
+                    let points: Vec<_> = (0..=64)
+                        .map(|i| {
+                            let (s, c) = (from + sweep * f64::from(i) / 64.0).sin_cos();
+                            let (x, y) = (a * c, b * s);
+                            [
+                                centre[0] + x * tc - y * ts,
+                                centre[1] + x * ts + y * tc,
+                                0.0,
+                            ]
+                        })
+                        .collect();
+                    out.path(&points)
+                }
+                _ => Ok(()),
+            })
+        };
+        if !deleted && level & 63 != 0 {
+            if let Some(done) = draw() {
+                done?;
+            }
+        }
+        at = next;
+    }
+    Ok(out)
 }

@@ -35,7 +35,11 @@ All ten are built.
 0.5 added files recognised by their contents, previews stored in design files, STEP, IGES, DXF,
 G-code, PLY and glTF, more archives, and older documents, mail and databases.
 
-Not yet: copy, move and new folder; shaded faces for STEP and IGES; colours and textures on
+0.6 added about 140 of the types that until then showed only bytes: older and specialist
+pictures, FBX and other models, maps, circuit boards, comics, Kindle books, programs, data files
+and more. [docs/FILE-TYPES.md](docs/FILE-TYPES.md) says how well each works.
+
+Not yet: DjVu, BPG, JPEG XR, binary USD, Alembic, Outlook mailboxes and Flash; copy, move and new folder; shaded faces for STEP and IGES; colours and textures on
 models; text in DXF drawings; the geometry inside DWG, Fusion, SolidWorks and other closed
 formats.
 

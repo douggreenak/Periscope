@@ -169,3 +169,148 @@ fn documents_give_their_words() {
         assert!(mail.contains(expected), "{expected} not in {mail}");
     }
 }
+
+/// The colour at one place, of a picture made for the test.
+fn colour(name: &str, data: impl AsRef<[u8]>, x: usize, y: usize) -> [u8; 4] {
+    let (_dir, path) = file(name, data);
+    assert_eq!(kind_of(&path), MediaKind::Image, "{name}");
+    let p = decode(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let at = (y * p.width as usize + x) * 4;
+    p.frames[0].pixels[at..at + 4].try_into().unwrap()
+}
+
+#[test]
+fn old_pictures() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    let xpm = "/* XPM */ char *a[] = {\"2 1 2 1\", \"a c #ff0000\", \"b c None\", \"ab\"};";
+    assert_eq!(colour("a.xpm", xpm, 0, 0), RED);
+    assert_eq!(colour("a.xpm", xpm, 1, 0), [0; 4]);
+    let xbm = "#define a_width 8\n#define a_height 1\nstatic char a[] = {0x01};";
+    assert_eq!(colour("a.xbm", xbm, 0, 0), [0, 0, 0, 255]);
+    assert_eq!(colour("a.xbm", xbm, 1, 0), [255; 4]);
+    // A Sun raster of one pixel, blue first.
+    let mut sun = Vec::new();
+    for v in [0x59a6_6a95u32, 1, 1, 24, 4, 1, 0, 0] {
+        sun.extend(v.to_be_bytes());
+    }
+    sun.extend([0, 0, 255, 0]);
+    assert_eq!(colour("a.ras", &sun, 0, 0), RED);
+    // Two lines of floats, stored from the bottom up.
+    let mut pfm = b"PF\n1 2\n-1.0\n".to_vec();
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+        pfm.extend(v.to_le_bytes());
+    }
+    assert_eq!(colour("a.pfm", &pfm, 0, 0), RED);
+    // A FITS of two by one in three planes, against a black neighbour.
+    let mut fits = String::new();
+    for card in [
+        "SIMPLE  = T",
+        "BITPIX  = 8",
+        "NAXIS   = 3",
+        "NAXIS1  = 2",
+        "NAXIS2  = 1",
+        "NAXIS3  = 3",
+        "END",
+    ] {
+        fits += &format!("{card:<80}");
+    }
+    let mut fits = format!("{fits:<2880}").into_bytes();
+    fits.extend([255, 0, 0, 0, 0, 0]);
+    assert_eq!(colour("a.fits", &fits, 0, 0), RED);
+    // Wrong or cut-off files say so.
+    for name in ["a.pcx", "a.xcf", "a.dcm", "a.icns", "a.jp2", "a.ktx2"] {
+        let (_dir, path) = file(name, b"nonsense");
+        assert!(decode(&path).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn scenes_and_maps() {
+    let dae = r##"<COLLADA><library_geometries><geometry id="g"><mesh>
+        <source id="p"><float_array>0 0 0 1 0 0 0 1 0</float_array></source>
+        <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+        <triangles><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+        </mesh></geometry></library_geometries><library_visual_scenes><visual_scene>
+        <node><instance_geometry url="#g"/></node></visual_scene></library_visual_scenes></COLLADA>"##;
+    assert!(drawn("a.dae", dae) > 200);
+    let wrl = "#VRML V2.0 utf8\nTransform { translation 1 0 0 children [ Shape { geometry Box { size 1 2 3 } } ] }";
+    assert!(drawn("a.wrl", wrl) > 200);
+    assert!(
+        drawn(
+            "a.x3d",
+            "<X3D><Scene><Shape><Sphere radius='2'/></Shape></Scene></X3D>"
+        ) > 200
+    );
+    let fbx = "Objects: {\n Geometry: 1, \"Geometry::\", \"Mesh\" {\n Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }\n\
+        PolygonVertexIndex: *3 { a: 0,1,-3 }\n }\n Model: 2, \"Model::\", \"Mesh\" { }\n}\n\
+        Connections: {\n C: \"OO\",1,2\n C: \"OO\",2,0\n}\n";
+    assert!(drawn("a.fbx", fbx) > 200);
+    let usda = "#usda 1.0\ndef Xform \"a\"\n{\n def Cube \"b\"\n {\n double size = 2\n }\n}\n";
+    assert!(drawn("a.usda", usda) > 200);
+    let map = r#"{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}"#;
+    assert!(drawn("a.geojson", map) > 10);
+    assert!(drawn("a.hpgl", "IN;PU0,0;PD100,0,100,100;PU;") > 10);
+    let board = "%FSLAX24Y24*%\n%MOIN*%\n%ADD10R,0.5X0.5*%\nD10*\nX0Y0D03*\nX10000Y0D03*\nM02*\n";
+    assert!(drawn("a.gbr", board) > 200);
+}
+
+#[test]
+fn comics_have_pages() {
+    let png = |shade: u8| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([shade; 3]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    // Out of order, and with something that is no page.
+    for (name, shade) in [("p10.png", 200), ("p2.png", 100)] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(&png(shade)).unwrap();
+    }
+    zip.start_file("info.xml", options).unwrap();
+    let (_dir, path) = file("a.cbz", zip.finish().unwrap().into_inner());
+    let scene = Scene::open(&path).unwrap();
+    assert_eq!(scene.pages(), 2);
+    assert_eq!(scene.page(0, 64).unwrap().frames[0].pixels[0], 100);
+    assert_eq!(scene.page(1, 64).unwrap().frames[0].pixels[0], 200);
+    assert!(scene.page(2, 64).is_err());
+}
+
+#[test]
+fn data_told_in_words() {
+    let torrent = read("a.torrent", "d4:infod6:lengthi5e4:name5:a.txtee");
+    assert!(
+        torrent.contains("Torrent: a.txt") && torrent.contains("1 files"),
+        "{torrent}"
+    );
+    assert!(read("a.torrent", "d4:infoi1").starts_with("d4:info"));
+    let mut dbf = vec![3, 0, 0, 0, 1, 0, 0, 0, 65, 0, 4, 0];
+    dbf.resize(32, 0);
+    dbf.extend(b"NAME\0\0\0\0\0\0\0C\0\0\0\0\x03");
+    dbf.resize(64, 0);
+    dbf.extend(b"\x0d Zoe");
+    assert!(read("a.dbf", dbf).contains("NAME\nZoe"));
+    let mut npy = b"\x93NUMPY\x01\x00\x3a\x00".to_vec();
+    npy.extend(
+        format!(
+            "{:<58}",
+            "{'descr': '<i2', 'fortran_order': False, 'shape': (2,), }"
+        )
+        .bytes(),
+    );
+    npy.extend([1, 0, 0xff, 0xff]);
+    assert!(read("a.npy", npy).ends_with("1\t-1\n"));
+    // Every kind that is told in words shows the bytes of anything else.
+    for name in [
+        "a.exe", "a.so", "a.class", "a.wasm", "a.h5", "a.mobi", "a.wpd", "a.arj", "a.lzh", "a.vhd",
+        "a.msi",
+    ] {
+        assert!(
+            read(name, b"\0\x01\x02nonsense").starts_with("Binary file"),
+            "{name}"
+        );
+    }
+}

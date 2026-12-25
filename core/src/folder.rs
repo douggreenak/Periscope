@@ -22,18 +22,23 @@ const PHOTO_EXTENSIONS: &[&str] = &[
     // handed to the operating system's decoders
     "heic", "heif", "hif", "avif", "jxl", "jp2", "psd", "psb", // camera RAW
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
-    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+    "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f", "gpr",
+    "fff",
 ];
 
 /// Drawn by the core, but not photographs.
-const DRAWN_EXTENSIONS: &[&str] = &["stl", "obj", "3mf", "pdf", "ttf", "otf", "ttc", "woff"];
+const DRAWN_EXTENSIONS: &[&str] = &[
+    "stl", "obj", "3mf", "pdf", "ttf", "otf", "ttc", "woff", "woff2", "eot", "pfb", "pfa", "bdf",
+    "wmf", "emf", "wmz", "emz", "cbz", "cbr", "cbt",
+];
 
 /// Read as text or listed. Named here so that they are not opened to find out.
 const TEXT_EXTENSIONS: &[&str] = &[
     "txt", "md", "log", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf",
     "html", "htm", "css", "js", "jsx", "tsx", "py", "rs", "c", "h", "cc", "cpp", "hpp", "cs",
     "java", "kt", "go", "rb", "php", "pl", "sh", "bat", "ps1", "sql", "swift", "tex", "srt",
-    "docx", "xlsx", "pptx", "odt", "ods", "odp", "doc", "xls", "xlsb", "xlsm", "ppt", "msg", "rtf",
+    "docx", "xlsx", "pptx", "odt", "ods", "odp", "doc", "xls", "xlsb", "xlsm", "docm", "dotx",
+    "dotm", "pptm", "ppsx", "ppsm", "potx", "potm", "xltx", "xltm", "odg", "ppt", "msg", "rtf",
     "epub", "eml", "mbox", "sqlite", "db", "zip", "jar", "apk", "tar", "tgz", "gz", "bz2", "xz",
     "zst", "7z", "rar", "iso", "cab", "deb", "ar", "cpio", "rpm", "exe", "dll", "so", "o", "bin",
     "xmp", "thm", "aae", "dop", "pp3",
@@ -49,6 +54,9 @@ pub(crate) fn is_known(ext: &str) -> bool {
         crate::models::EXTENSIONS,
         crate::rasters::EXTENSIONS,
         crate::previews::EXTENSIONS,
+        crate::reports::EXTENSIONS,
+        crate::papers::EXTENSIONS,
+        crate::packages::EXTENSIONS,
         &["ts"],
     ]
     .iter()
@@ -57,12 +65,13 @@ pub(crate) fn is_known(ext: &str) -> bool {
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "m2ts", "mts", "3gp",
-    "3g2", "ogv", "vob", "asf", "f4v", "m2v", "mxf", "ogm", "divx",
+    "3g2", "ogv", "vob", "asf", "f4v", "m2v", "mxf", "ogm", "divx", "rm", "rmvb", "h264", "264",
+    "h265", "265", "hevc", "y4m",
 ];
 
 const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "aif", "aiff", "aifc", "caf",
-    "mka", "amr", "ac3",
+    "mka", "amr", "ac3", "au", "snd", "wv", "tta", "ape", "dts", "dsf", "dff",
 ];
 
 pub(crate) fn extension(path: &Path) -> String {
@@ -80,6 +89,10 @@ fn kind_of_name(path: &Path) -> MediaKind {
             Some(_) => MediaKind::Image,
             None => MediaKind::Text,
         };
+    }
+    // Pages packed the RAR way cannot be read: the archive is listed.
+    if ext == "cbr" && crate::archives::rar_places(path).is_empty() {
+        return MediaKind::Text;
     }
     if crate::models::EXTENSIONS.contains(&ext) || crate::rasters::EXTENSIONS.contains(&ext) {
         return MediaKind::Image;

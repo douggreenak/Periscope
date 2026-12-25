@@ -1,7 +1,7 @@
 //! Files drawn on demand: 3D models, which can be turned, and PDFs, which have
 //! pages. Also the pictures made for fonts and design files.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::decode::{failed, read_capped, Error, Frame, Image};
 use crate::format;
@@ -20,6 +20,14 @@ const LONG: u32 = 2048;
 pub enum Scene {
     Model(Box<ModelScene>),
     Pages(Box<hayro::hayro_syntax::Pdf>),
+    /// A comic: the archive, and the pictures in it in order.
+    Comic(PathBuf, Vec<ComicPage>),
+}
+
+/// Where a page is: a name in a zip, or a place and size in the file itself.
+pub enum ComicPage {
+    Named(String),
+    Placed(u64, u64),
 }
 
 pub struct ModelScene(Mesh);
@@ -28,7 +36,7 @@ impl Scene {
     /// Whether `path` is a model or a document, for [`Scene::open`].
     pub fn is_for(path: &Path) -> bool {
         let format = format::of(path);
-        format == "pdf" || is_model(&format)
+        matches!(format.as_str(), "pdf" | "cbz" | "cbr" | "cbt") || is_model(&format)
     }
 
     pub fn open(path: &Path) -> Result<Scene, Error> {
@@ -41,6 +49,8 @@ impl Scene {
                 let pdf = hayro::hayro_syntax::Pdf::new(data)
                     .map_err(|_| failed("this PDF is damaged or password-protected"))?;
                 Ok(Scene::Pages(Box::new(pdf)))
+            } else if matches!(format.as_str(), "cbz" | "cbr" | "cbt") {
+                Ok(Scene::Comic(path.to_path_buf(), comic(path, &format)?))
             } else {
                 Err(Error::Unsupported)
             }
@@ -53,6 +63,7 @@ impl Scene {
         match self {
             Scene::Model(_) => 0,
             Scene::Pages(pdf) => pdf.pages().len(),
+            Scene::Comic(_, names) => names.len(),
         }
     }
 
@@ -75,7 +86,7 @@ impl Scene {
                 };
                 Ok(model.0.render(yaw, pitch, zoom, width, height))
             }
-            Scene::Pages(_) => Err(Error::Unsupported),
+            _ => Err(Error::Unsupported),
         }
     }
 
@@ -89,8 +100,78 @@ impl Scene {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page(pdf, index, long)))
                     .unwrap_or_else(|_| Err(failed("the page could not be drawn")))
             }
+            Scene::Comic(path, names) => {
+                let data = match names.get(index).ok_or_else(|| failed("no such page"))? {
+                    ComicPage::Named(name) => {
+                        let mut archive = open_zip(path)?;
+                        crate::text::entry(&mut archive, name, MAX_PDF).map_err(failed)?
+                    }
+                    ComicPage::Placed(at, size) => {
+                        use std::io::{Read, Seek, SeekFrom};
+                        let mut file = std::fs::File::open(path).map_err(failed)?;
+                        file.seek(SeekFrom::Start(*at)).map_err(failed)?;
+                        let mut data = Vec::new();
+                        file.take((*size).min(MAX_PDF))
+                            .read_to_end(&mut data)
+                            .map_err(failed)?;
+                        data
+                    }
+                };
+                std::panic::catch_unwind(|| crate::rasters::library(&data))
+                    .unwrap_or(None)
+                    .map(|p| crate::decode::finish(p, None))
+                    .ok_or_else(|| failed("the page could not be drawn"))
+                    .and_then(|p| crate::preview::shrink_first(&p, long))
+            }
         }
     }
+}
+
+type Zip = zip::ZipArchive<std::io::BufReader<std::fs::File>>;
+
+fn open_zip(path: &Path) -> Result<Zip, Error> {
+    let file = std::fs::File::open(path).map_err(failed)?;
+    zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(failed)
+}
+
+fn comic(path: &Path, format: &str) -> Result<Vec<ComicPage>, Error> {
+    let mut pages: Vec<(String, ComicPage)> = match format {
+        "cbz" => open_zip(path)?
+            .file_names()
+            .filter_map(Result::ok)
+            .map(|n| (n.to_string(), ComicPage::Named(n.into_owned())))
+            .collect(),
+        "cbr" => crate::archives::rar_places(path)
+            .into_iter()
+            .map(|(n, at, size)| (n, ComicPage::Placed(at, size)))
+            .collect(),
+        _ => {
+            let mut archive = tar::Archive::new(std::fs::File::open(path).map_err(failed)?);
+            let entries = archive.entries().map_err(failed)?;
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|e| {
+                    let name = e.path().ok()?.to_string_lossy().into_owned();
+                    Some((name, ComicPage::Placed(e.raw_file_position(), e.size())))
+                })
+                .collect()
+        }
+    };
+    pages.retain(|(n, _)| {
+        let end = n.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let hidden =
+            n.starts_with("__MACOSX") || n.rsplit('/').next().is_some_and(|n| n.starts_with('.'));
+        !hidden
+            && matches!(
+                end.as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
+            )
+    });
+    if pages.is_empty() {
+        return Err(failed("there are no pictures in it that can be read"));
+    }
+    pages.sort_by(|a, b| crate::folder::natural_cmp(&a.0, &b.0));
+    Ok(pages.into_iter().map(|p| p.1).collect())
 }
 
 fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image, Error> {
@@ -109,7 +190,6 @@ fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image
         x_scale: scale,
         y_scale: scale,
         bg_color: WHITE,
-        ..Default::default()
     };
     let pixmap = hayro::render(
         page,
@@ -133,11 +213,39 @@ fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image
 pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
     let format = format::of(path);
     Some(match format.as_str() {
-        "ttf" | "otf" | "ttc" | "woff" => font(path),
-        f if f == "pdf" || is_model(f) => Scene::open(path).and_then(|s| s.page(0, LONG)),
+        "ttf" | "otf" | "ttc" | "woff" | "woff2" | "eot" => font(path),
+        "pfb" | "pfa" => read_capped(path, MAX_FONT).and_then(|d| {
+            let svg = crate::fonts::type1(&d).ok_or_else(|| failed("not a font this can read"))?;
+            crate::decode::svg_from(svg.as_bytes(), path)
+        }),
+        "bdf" => read_capped(path, MAX_FONT).and_then(|d| {
+            let sample = crate::fonts::bdf(&d).ok_or_else(|| failed("not a font this can read"))?;
+            Ok(crate::decode::finish(sample, None))
+        }),
+        "wmf" | "emf" | "wmz" | "emz" => {
+            read_capped(path, MAX_FONT).and_then(|d| metafile(&d, path))
+        }
+        f if matches!(f, "pdf" | "cbz" | "cbr" | "cbt") || is_model(f) => {
+            Scene::open(path).and_then(|s| s.page(0, LONG))
+        }
         f if previews::EXTENSIONS.contains(&f) => previews::draw(path, f),
         _ => return None,
     })
+}
+
+/// Metafiles, which come gzipped too.
+pub(crate) fn metafile(data: &[u8], path: &Path) -> Result<Image, Error> {
+    use std::io::Read;
+
+    let mut unpacked = Vec::new();
+    if data.starts_with(&[0x1f, 0x8b]) {
+        let _ = flate2::read::GzDecoder::new(data)
+            .take(MAX_FONT)
+            .read_to_end(&mut unpacked);
+    }
+    let data = if unpacked.is_empty() { data } else { &unpacked };
+    let svg = crate::metafile::svg(data).ok_or_else(|| failed("not a metafile this can read"))?;
+    crate::decode::svg_from(svg.as_bytes(), path)
 }
 
 /// The ordinary font inside a web font, whose tables are compressed one by one.
@@ -185,6 +293,8 @@ fn font(path: &Path) -> Result<Image, Error> {
     let mut data = read_capped(path, MAX_FONT)?;
     if data.starts_with(b"wOFF") {
         data = unwrap_woff(&data).ok_or_else(|| failed("the font is damaged"))?;
+    } else if let Some(font) = crate::fonts::unwrap(&data) {
+        data = font;
     }
     fonts.load_font_data(data);
     let family = fonts

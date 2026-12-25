@@ -25,6 +25,9 @@ pub(crate) fn of(path: &Path) -> String {
     if matches!(own.as_str(), "nc" | "off") && head(path).contains(&0) {
         return "bin".to_string();
     }
+    if own == "dgn" && crate::shapes::is_old_dgn(&head(path)) {
+        return "dgn7".to_string();
+    }
     if is_known(&own) {
         return own;
     }

@@ -7,9 +7,9 @@ use image::{DynamicImage, Rgba, RgbaImage};
 use crate::bytes::Bytes;
 
 pub(crate) const EXTENSIONS: &[&str] = &[
-    "pcx", "sgi", "rgb", "rgba", "bw", "ras", "sun", "wbmp", "cur", "ani", "icns", "xbm", "xpm", "xwd",
-    "pfm", "cin", "dpx", "fits", "fit", "dcm", "miff", "mng", "iff", "lbm", "ilbm", "dds", "ktx", "ktx2",
-    "xcf", "aseprite", "ase", "jp2", "j2k", "j2c", "jpc", "jpf", "jpx",
+    "pcx", "sgi", "rgb", "rgba", "bw", "ras", "sun", "wbmp", "cur", "ani", "icns", "xbm", "xpm",
+    "xwd", "pfm", "cin", "dpx", "fits", "fit", "dcm", "miff", "mng", "iff", "lbm", "ilbm", "dds",
+    "ktx", "ktx2", "xcf", "aseprite", "ase", "jp2", "j2k", "j2c", "jpc", "jpf", "jpx",
 ];
 
 /// More than any real picture of these kinds.
@@ -24,7 +24,8 @@ pub(crate) fn read(data: &[u8], format: &str) -> Option<DynamicImage> {
         "cur" => cursor(data),
         "ani" => {
             // The first of its pictures, each a cursor of its own.
-            let at = memchr::memmem::find(data, b"icon\0\0").or(memchr::memmem::find(data, b"icon"))?;
+            let at =
+                memchr::memmem::find(data, b"icon\0\0").or(memchr::memmem::find(data, b"icon"))?;
             let size = data.le32(at + 4)? as usize;
             cursor(data.part(at + 8, size)?)
         }
@@ -74,7 +75,9 @@ fn grey(v: u8) -> [u8; 4] {
 pub(crate) fn library(data: &[u8]) -> Option<DynamicImage> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(1024 * 1024 * 1024);
-    let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
     reader.limits(limits);
     reader.decode().ok()
 }
@@ -113,7 +116,11 @@ fn pcx(d: &[u8]) -> Option<DynamicImage> {
             raw.push(b);
         }
     }
-    let palette = d.len().checked_sub(769).filter(|&p| d[p] == 12).map(|p| &d[p + 1..]);
+    let palette = d
+        .len()
+        .checked_sub(769)
+        .filter(|&p| d[p] == 12)
+        .map(|p| &d[p + 1..]);
     paint(width, height, |x, y| {
         let row = |plane: usize| (y * planes + plane) * line;
         match (bits, planes) {
@@ -156,7 +163,11 @@ fn sgi(d: &[u8]) -> Option<DynamicImage> {
     let (width, height, channels) = (
         usize::from(d.be16(6)?),
         usize::from(d.be16(8)?).max(1),
-        if d.be16(4)? < 3 { 1 } else { usize::from(d.be16(10)?) },
+        if d.be16(4)? < 3 {
+            1
+        } else {
+            usize::from(d.be16(10)?)
+        },
     );
     room(width, height, channels.min(4))?;
     let step = if deep { 2 } else { 1 };
@@ -248,14 +259,22 @@ fn sun(d: &[u8]) -> Option<DynamicImage> {
         match depth {
             1 => {
                 let bit = raw.get(row + x / 8)? >> (7 - x % 8) & 1;
-                if map > 0 { colour(bit.into()) } else { Some(grey(255 * (1 - bit))) }
+                if map > 0 {
+                    colour(bit.into())
+                } else {
+                    Some(grey(255 * (1 - bit)))
+                }
             }
             8 => colour((*raw.get(row + x)?).into()),
             24 | 32 => {
                 let n = depth / 8;
                 let p = raw.part(row + x * n + n - 3, 3)?;
                 // Kind 3 is red first; the others blue first.
-                Some(if kind == 3 { [p[0], p[1], p[2], 255] } else { [p[2], p[1], p[0], 255] })
+                Some(if kind == 3 {
+                    [p[0], p[1], p[2], 255]
+                } else {
+                    [p[2], p[1], p[0], 255]
+                })
             }
             _ => None,
         }
@@ -284,7 +303,11 @@ fn wbmp(d: &[u8]) -> Option<DynamicImage> {
     if d.len() < at + line.checked_mul(height)? {
         return None;
     }
-    paint(width, height, |x, y| Some(grey((d.u8(at + y * line + x / 8)? >> (7 - x % 8) & 1) * 255)))
+    paint(width, height, |x, y| {
+        Some(grey(
+            (d.u8(at + y * line + x / 8)? >> (7 - x % 8) & 1) * 255,
+        ))
+    })
 }
 
 /// A cursor is an icon with its hot spot in place of the colour depth.
@@ -310,7 +333,9 @@ fn icns(d: &[u8]) -> Option<DynamicImage> {
     let mut mask: Option<(usize, &[u8])> = None;
     let mut at = 8;
     while let Some(size) = d.be32(at + 4).map(|v| v as usize).filter(|&v| v >= 8) {
-        let Some(body) = d.part(at + 8, size - 8) else { break };
+        let Some(body) = d.part(at + 8, size - 8) else {
+            break;
+        };
         let kind = &d[at..at + 4];
         at += size;
         let modern = if body.starts_with(b"\x89PNG") {
@@ -360,7 +385,10 @@ fn icns(d: &[u8]) -> Option<DynamicImage> {
         paint(side, side, |x, y| {
             let i = y * side + x;
             let n = side * side;
-            let a = mask.filter(|m| m.0 == side).and_then(|m| m.1.u8(i)).unwrap_or(255);
+            let a = mask
+                .filter(|m| m.0 == side)
+                .and_then(|m| m.1.u8(i))
+                .unwrap_or(255);
             Some([*raw.get(i)?, *raw.get(n + i)?, *raw.get(2 * n + i)?, a])
         })
     })
@@ -378,10 +406,20 @@ fn xbm(d: &[u8]) -> Option<DynamicImage> {
     let list = text.split_once('{')?.1.split('}').next()?;
     let bits: Vec<u8> = list
         .split(',')
-        .filter_map(|v| u8::from_str_radix(v.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok())
+        .filter_map(|v| {
+            u8::from_str_radix(
+                v.trim().trim_start_matches("0x").trim_start_matches("0X"),
+                16,
+            )
+            .ok()
+        })
         .collect();
     let line = width.div_ceil(8);
-    paint(width, height, |x, y| Some(grey(255 * (1 - (bits.get(y * line + x / 8)? >> (x % 8) & 1)))))
+    paint(width, height, |x, y| {
+        Some(grey(
+            255 * (1 - (bits.get(y * line + x / 8)? >> (x % 8) & 1)),
+        ))
+    })
 }
 
 fn named(colour: &str) -> Option<[u8; 4]> {
@@ -425,19 +463,32 @@ fn named(colour: &str) -> Option<[u8; 4]> {
 fn xpm(d: &[u8]) -> Option<DynamicImage> {
     let text = String::from_utf8_lossy(d);
     let mut lines = text.split('"').skip(1).step_by(2);
-    let head: Vec<usize> = lines.next()?.split_whitespace().map_while(|v| v.parse().ok()).collect();
-    let [width, height, colours, each, ..] = head[..] else { return None };
+    let head: Vec<usize> = lines
+        .next()?
+        .split_whitespace()
+        .map_while(|v| v.parse().ok())
+        .collect();
+    let [width, height, colours, each, ..] = head[..] else {
+        return None;
+    };
     canvas_fits(width, height)?;
     let mut table = std::collections::HashMap::new();
     for _ in 0..colours {
         let line = lines.next()?;
         let key = line.get(..each)?;
         let words: Vec<&str> = line[each..].split_whitespace().collect();
-        let value = words.windows(2).find(|w| w[0] == "c").or(words.windows(2).next())?[1];
+        let value = words
+            .windows(2)
+            .find(|w| w[0] == "c")
+            .or(words.windows(2).next())?[1];
         table.insert(key, named(value)?);
     }
     let rows: Vec<&str> = lines.take(height).collect();
-    paint(width, height, |x, y| table.get(rows.get(y)?.get(x * each..x * each + each)?).copied())
+    paint(width, height, |x, y| {
+        table
+            .get(rows.get(y)?.get(x * each..x * each + each)?)
+            .copied()
+    })
 }
 
 fn xwd(d: &[u8]) -> Option<DynamicImage> {
@@ -467,7 +518,11 @@ fn xwd(d: &[u8]) -> Option<DynamicImage> {
             });
         }
         let join = |v: u32, &b: &u8| v << 8 | u32::from(b);
-        let v = if msb { p.iter().fold(0, join) } else { p.iter().rev().fold(0, join) };
+        let v = if msb {
+            p.iter().fold(0, join)
+        } else {
+            p.iter().rev().fold(0, join)
+        };
         let part = |m: u32| {
             if m == 0 {
                 return 0;
@@ -524,7 +579,14 @@ fn film(d: &[u8]) -> Option<DynamicImage> {
         (long(200)?, long(204)?, 50, d.u8(198)?, 5, true)
     } else {
         let log = matches!(d.u8(801)?, 3 | 1);
-        (long(772)?, long(776)?, d.u8(800)?, d.u8(803)?, d.n16(804, big)?, log)
+        (
+            long(772)?,
+            long(776)?,
+            d.u8(800)?,
+            d.u8(803)?,
+            d.n16(804, big)?,
+            log,
+        )
     };
     let channels = match kind {
         50 => 3,
@@ -537,7 +599,9 @@ fn film(d: &[u8]) -> Option<DynamicImage> {
         let v = if log {
             let light = 10f32.powf((v * 1023.0 - 685.0) * 0.002 / 0.6);
             let black = 10f32.powf((95.0 - 685.0) * 0.002 / 0.6);
-            ((light - black) / (1.0 - black)).clamp(0.0, 1.0).powf(1.0 / 2.2)
+            ((light - black) / (1.0 - black))
+                .clamp(0.0, 1.0)
+                .powf(1.0 / 2.2)
         } else {
             v
         };
@@ -574,7 +638,12 @@ fn film(d: &[u8]) -> Option<DynamicImage> {
 /// Greys from numbers of any range, the brightest and darkest few cut off.
 fn stretched(values: &[f32], width: usize, height: usize, flip: bool) -> Option<DynamicImage> {
     let step = (values.len() / 100_000).max(1);
-    let mut sample: Vec<f32> = values.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
+    let mut sample: Vec<f32> = values
+        .iter()
+        .step_by(step)
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
     if sample.is_empty() {
         return None;
     }
@@ -584,8 +653,15 @@ fn stretched(values: &[f32], width: usize, height: usize, flip: bool) -> Option<
     let range = if high > low { high - low } else { 1.0 };
     paint(width, height, |x, y| {
         let y = if flip { height - 1 - y } else { y };
-        let v = values.get(y * width + x)?;
-        Some(grey(((v - low) / range * 255.0).clamp(0.0, 255.0) as u8))
+        let level = |plane: usize| {
+            let v = values.get(plane * width * height + y * width + x)?;
+            Some(((v - low) / range * 255.0).clamp(0.0, 255.0) as u8)
+        };
+        // Three planes, one after another, are red, green and blue.
+        if values.len() / width / height >= 3 {
+            return Some([level(0)?, level(1)?, level(2)?, 255]);
+        }
+        Some(grey(level(0)?))
     })
 }
 
@@ -613,8 +689,9 @@ fn fits(d: &[u8]) -> Option<DynamicImage> {
         let get = |k: &str| head.get(k).and_then(|v| v.parse::<f64>().ok());
         let bits = get("BITPIX")? as i64;
         let axes = get("NAXIS")? as usize;
-        let sizes: Vec<usize> =
-            (1..=axes.min(9)).filter_map(|i| Some(get(&format!("NAXIS{i}"))? as usize)).collect();
+        let sizes: Vec<usize> = (1..=axes.min(9))
+            .filter_map(|i| Some(get(&format!("NAXIS{i}"))? as usize))
+            .collect();
         let step = (bits.unsigned_abs() / 8) as usize;
         let mut count = usize::from(axes > 0);
         for s in &sizes {
@@ -623,9 +700,10 @@ fn fits(d: &[u8]) -> Option<DynamicImage> {
         if axes >= 2 && !head.get("XTENSION").is_some_and(|x| x.contains("TABLE")) {
             let (width, height) = (sizes[0], *sizes.get(1)?);
             canvas_fits(width, height)?;
-            d.part(at, room(width, height, step)?)?;
+            let planes = if sizes.get(2) == Some(&3) { 3 } else { 1 };
+            d.part(at, room(width, height, step)?.checked_mul(planes)?)?;
             let (zero, scale) = (get("BZERO").unwrap_or(0.0), get("BSCALE").unwrap_or(1.0));
-            let values: Option<Vec<f32>> = (0..width * height)
+            let values: Option<Vec<f32>> = (0..width * height * planes)
                 .map(|i| {
                     let i = at + i * step;
                     let v = match bits {
@@ -641,7 +719,9 @@ fn fits(d: &[u8]) -> Option<DynamicImage> {
                 .collect();
             return stretched(&values?, width, height, true);
         }
-        at = at.checked_add(count.checked_mul(step)?)?.next_multiple_of(2880);
+        at = at
+            .checked_add(count.checked_mul(step)?)?
+            .next_multiple_of(2880);
     }
     None
 }
@@ -649,7 +729,8 @@ fn fits(d: &[u8]) -> Option<DynamicImage> {
 fn dicom(d: &[u8]) -> Option<DynamicImage> {
     let mut at = if d.part(128, 4)? == b"DICM" { 132 } else { 0 };
     let mut syntax = String::new();
-    let (mut rows, mut columns, mut samples, mut bits, mut signed) = (0usize, 0usize, 1usize, 16usize, false);
+    let (mut rows, mut columns, mut samples, mut bits, mut signed) =
+        (0usize, 0usize, 1usize, 16usize, false);
     let (mut slope, mut offset, mut inverted, mut planar) = (1.0f32, 0.0f32, false, false);
     let mut window: Option<(f32, f32)> = None;
     let mut centre = None;
@@ -663,7 +744,10 @@ fn dicom(d: &[u8]) -> Option<DynamicImage> {
         if group == 0xfffe || !explicit || !kind.iter().all(u8::is_ascii_uppercase) {
             size = d.le32(at)?;
             at += 4;
-        } else if matches!(kind, b"OB" | b"OW" | b"OF" | b"SQ" | b"UT" | b"UN" | b"OD" | b"UC" | b"UR" | b"OL") {
+        } else if matches!(
+            kind,
+            b"OB" | b"OW" | b"OF" | b"SQ" | b"UT" | b"UN" | b"OD" | b"UC" | b"UR" | b"OL"
+        ) {
             size = d.le32(at + 4)?;
             at += 8;
         } else {
@@ -710,8 +794,17 @@ fn dicom(d: &[u8]) -> Option<DynamicImage> {
         }
         let value = d.part(at, size as usize)?;
         at += size as usize;
-        let text = || String::from_utf8_lossy(value).trim_matches(['\0', ' ']).to_string();
-        let number = || text().split('\\').next().and_then(|v| v.trim().parse::<f32>().ok());
+        let text = || {
+            String::from_utf8_lossy(value)
+                .trim_matches(['\0', ' '])
+                .to_string()
+        };
+        let number = || {
+            text()
+                .split('\\')
+                .next()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+        };
         let short = || value.le16(0).map(usize::from);
         match (group, element) {
             (2, 0x10) => syntax = text(),
@@ -737,7 +830,14 @@ fn dicom(d: &[u8]) -> Option<DynamicImage> {
     if samples == 3 && bits == 8 {
         return paint(columns, rows, |x, y| {
             let i = y * columns + x;
-            let get = |c: usize| d.u8(at + if planar { c * rows * columns + i } else { i * 3 + c });
+            let get = |c: usize| {
+                d.u8(at
+                    + if planar {
+                        c * rows * columns + i
+                    } else {
+                        i * 3 + c
+                    })
+            };
             Some([get(0)?, get(1)?, get(2)?, 255])
         });
     }
@@ -750,10 +850,12 @@ fn dicom(d: &[u8]) -> Option<DynamicImage> {
             };
             let v: f32 = v;
             let v = v * slope + offset;
-            Some(match window {
-                Some((c, w)) => ((v - c) / w.max(1.0) + 0.5).clamp(0.0, 1.0),
-                None => v,
-            } * if inverted { -1.0 } else { 1.0 })
+            Some(
+                match window {
+                    Some((c, w)) => ((v - c) / w.max(1.0) + 0.5).clamp(0.0, 1.0),
+                    None => v,
+                } * if inverted { -1.0 } else { 1.0 },
+            )
         })
         .collect();
     let values = values?;
@@ -790,7 +892,13 @@ fn grey_jpeg2000(d: &[u8], sign: f32) -> Option<DynamicImage> {
     canvas_fits(width, height)?;
     let mut context = DecoderContext::default();
     let decoded = picture.decode(&mut context).ok()?;
-    let values: Vec<f32> = decoded.components().first()?.samples().iter().map(|v| v * sign).collect();
+    let values: Vec<f32> = decoded
+        .components()
+        .first()?
+        .samples()
+        .iter()
+        .map(|v| v * sign)
+        .collect();
     stretched(&values, width, height, false)
 }
 
@@ -803,13 +911,18 @@ fn miff(d: &[u8]) -> Option<DynamicImage> {
             name.eq_ignore_ascii_case(k).then(|| v.to_string())
         })
     };
-    let (width, height): (usize, usize) = (get("columns")?.parse().ok()?, get("rows")?.parse().ok()?);
-    let step = get("depth").and_then(|v| v.parse::<usize>().ok()).unwrap_or(8) / 8;
+    let (width, height): (usize, usize) =
+        (get("columns")?.parse().ok()?, get("rows")?.parse().ok()?);
+    let step = get("depth")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(8)
+        / 8;
     if get("class").is_some_and(|c| c.starts_with("Pseudo")) || !matches!(step, 1 | 2) {
         return None;
     }
     let packed = &d[end + 2..];
-    let alpha = get("alpha-trait").is_some_and(|v| v != "Undefined") || get("matte").is_some_and(|v| v == "True");
+    let alpha = get("alpha-trait").is_some_and(|v| v != "Undefined")
+        || get("matte").is_some_and(|v| v == "True");
     let channels = match get("type").or(get("colorspace")) {
         Some(t) if t.starts_with("Gray") || t == "Bilevel" => 1,
         _ => 3,
@@ -864,18 +977,32 @@ fn ilbm(d: &[u8]) -> Option<DynamicImage> {
     let (width, height) = (usize::from(head.be16(0)?), usize::from(head.be16(2)?));
     let planes = usize::from(head.u8(8)?);
     let all = planes + usize::from(head.u8(9)? == 1);
-    let line = if chunky { width.next_multiple_of(2) } else { width.div_ceil(16) * 2 };
+    let line = if chunky {
+        width.next_multiple_of(2)
+    } else {
+        width.div_ceil(16) * 2
+    };
     let size = room(line, height, if chunky { 1 } else { all })?;
-    let raw = if head.u8(10)? == 1 { packbits(body, size) } else { body.to_vec() };
+    let raw = if head.u8(10)? == 1 {
+        packbits(body, size)
+    } else {
+        body.to_vec()
+    };
     let colour = |v: usize| match map {
         Some(m) => {
             // Half-bright pictures use each colour again, darker.
             let half = mode & 0x80 != 0 && v >= 32;
             let p = m.part(if half { v - 32 } else { v } * 3, 3)?;
-            let p = if half { [p[0] / 2, p[1] / 2, p[2] / 2] } else { [p[0], p[1], p[2]] };
+            let p = if half {
+                [p[0] / 2, p[1] / 2, p[2] / 2]
+            } else {
+                [p[0], p[1], p[2]]
+            };
             Some([p[0], p[1], p[2], 255])
         }
-        None => Some(grey((v * 255 / ((1usize << planes.min(8)) - 1).max(1)) as u8)),
+        None => Some(grey(
+            (v * 255 / ((1usize << planes.min(8)) - 1).max(1)) as u8,
+        )),
     };
     let value = |x: usize, y: usize| {
         if chunky {
@@ -931,7 +1058,10 @@ fn packbits(d: &[u8], size: usize) -> Vec<u8> {
             }
             128 => {}
             _ => {
-                out.extend(std::iter::repeat_n(d.u8(at).unwrap_or(0), 257 - usize::from(b)));
+                out.extend(std::iter::repeat_n(
+                    d.u8(at).unwrap_or(0),
+                    257 - usize::from(b),
+                ));
                 at += 1;
             }
         }
@@ -967,7 +1097,11 @@ fn texture(d: &[u8], width: usize, height: usize, kind: Texture) -> Option<Dynam
     let across = width.div_ceil(4);
     let mut out = canvas(width, height)?;
     d.part(0, across * height.div_ceil(4) * size)?;
-    for (n, block) in d.chunks_exact(size).take(across * height.div_ceil(4)).enumerate() {
+    for (n, block) in d
+        .chunks_exact(size)
+        .take(across * height.div_ceil(4))
+        .enumerate()
+    {
         let tile = match kind {
             Texture::Bc1 => colours(block, true)?,
             Texture::Etc => etc1(block)?,
@@ -1006,7 +1140,11 @@ fn texture(d: &[u8], width: usize, height: usize, kind: Texture) -> Option<Dynam
 fn colours(b: &[u8], cut: bool) -> Option<[[u8; 4]; 16]> {
     let (a, c) = (b.le16(0)?, b.le16(2)?);
     let wide = |v: u16| {
-        let (r, g, b) = (u32::from(v >> 11), u32::from(v >> 5 & 63), u32::from(v & 31));
+        let (r, g, b) = (
+            u32::from(v >> 11),
+            u32::from(v >> 5 & 63),
+            u32::from(v & 31),
+        );
         [r * 255 / 31, g * 255 / 63, b * 255 / 31]
     };
     let (p, q) = (wide(a), wide(c));
@@ -1020,7 +1158,9 @@ fn colours(b: &[u8], cut: bool) -> Option<[[u8; 4]; 16]> {
         [mix(1, 0), mix(0, 1), mix(1, 1), [0; 4]]
     };
     let bits = b.le32(4)?;
-    Some(std::array::from_fn(|i| table[(bits >> (i * 2) & 3) as usize]))
+    Some(std::array::from_fn(|i| {
+        table[(bits >> (i * 2) & 3) as usize]
+    }))
 }
 
 fn ramp(b: &[u8]) -> Option<[u8; 16]> {
@@ -1040,8 +1180,16 @@ fn ramp(b: &[u8]) -> Option<[u8; 16]> {
 }
 
 fn etc1(b: &[u8]) -> Option<[[u8; 4]; 16]> {
-    const STEPS: [[i32; 2]; 8] =
-        [[2, 8], [5, 17], [9, 29], [13, 42], [18, 60], [24, 80], [33, 106], [47, 183]];
+    const STEPS: [[i32; 2]; 8] = [
+        [2, 8],
+        [5, 17],
+        [9, 29],
+        [13, 42],
+        [18, 60],
+        [24, 80],
+        [33, 106],
+        [47, 183],
+    ];
     let head = b.u8(3)?;
     let base = |second: bool| -> [i32; 3] {
         [0, 1, 2].map(|i| {
@@ -1062,7 +1210,11 @@ fn etc1(b: &[u8]) -> Option<[[u8; 4]; 16]> {
         let row = STEPS[usize::from(if second { head >> 2 & 7 } else { head >> 5 })];
         let n = x * 4 + y;
         let step = row[(bits >> n & 1) as usize];
-        let step = if bits >> (n + 16) & 1 != 0 { -step } else { step };
+        let step = if bits >> (n + 16) & 1 != 0 {
+            -step
+        } else {
+            step
+        };
         let [r, g, b] = base(second).map(|v| (v + step).clamp(0, 255) as u8);
         [r, g, b, 255]
     }))
@@ -1142,7 +1294,12 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
             }
             _ => return None,
         }
-        return texture(&data, d.le32(20)? as usize, d.le32(24)?.max(1) as usize, kind);
+        return texture(
+            &data,
+            d.le32(20)? as usize,
+            d.le32(24)?.max(1) as usize,
+            kind,
+        );
     }
     let big = d.le32(12)? != 0x0403_0201;
     let long = |at: usize| d.n32(at, big);
@@ -1162,7 +1319,12 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
         _ => return None,
     };
     let start = 68usize.checked_add(long(60)? as usize)?;
-    texture(d.get(start..)?, long(36)? as usize, long(40)?.max(1) as usize, kind)
+    texture(
+        d.get(start..)?,
+        long(36)? as usize,
+        long(40)?.max(1) as usize,
+        kind,
+    )
 }
 
 // ---- Layers ----
@@ -1190,7 +1352,13 @@ fn xcf(d: &[u8]) -> Option<DynamicImage> {
     let version: u32 = d.words(9, 4)?.trim_start_matches('v').parse().unwrap_or(0);
     let wide = version >= 11;
     let long = |at: usize| d.be32(at).map(|v| v as usize);
-    let pointer = |at: usize| if wide { d.be64(at).map(|v| v as usize) } else { long(at) };
+    let pointer = |at: usize| {
+        if wide {
+            d.be64(at).map(|v| v as usize)
+        } else {
+            long(at)
+        }
+    };
     let step = if wide { 8 } else { 4 };
     let (width, height, mode) = (long(14)?, long(18)?, long(22)?);
     let mut at = 26;
@@ -1243,7 +1411,8 @@ fn xcf(d: &[u8]) -> Option<DynamicImage> {
         let (w, h, kind) = (long(layer)?, long(layer + 4)?, long(layer + 8)?);
         let name = long(layer + 12)?;
         let mut at = layer.checked_add(16)?.checked_add(name)?;
-        let (mut opacity, mut visible, mut x0, mut y0, mut group) = (1.0f32, true, 0i64, 0i64, false);
+        let (mut opacity, mut visible, mut x0, mut y0, mut group) =
+            (1.0f32, true, 0i64, 0i64, false);
         loop {
             let (kind, size) = (long(at)?, long(at + 4)?);
             at += 8;
@@ -1300,17 +1469,25 @@ fn xcf(d: &[u8]) -> Option<DynamicImage> {
                         let i = ((y * tw + x) * parts + c) * deep;
                         let v = match (deep, float) {
                             (1, _) => f32::from(raw[i]) / 255.0,
-                            (2, false) => f32::from(u16::from_be_bytes([raw[i], raw[i + 1]])) / 65535.0,
+                            (2, false) => {
+                                f32::from(u16::from_be_bytes([raw[i], raw[i + 1]])) / 65535.0
+                            }
                             (2, true) => half(u16::from_be_bytes([raw[i], raw[i + 1]])),
                             (_, false) => raw.be32(i).unwrap_or(0) as f32 / u32::MAX as f32,
                             _ => f32::from_bits(raw.be32(i).unwrap_or(0)),
                         };
-                        let v = if linear && c + 1 != parts.max(2) && !(c == 3) { v.max(0.0).powf(1.0 / 2.2) } else { v };
+                        let v = if linear && c + 1 != parts.max(2) && !(c == 3) {
+                            v.max(0.0).powf(1.0 / 2.2)
+                        } else {
+                            v
+                        };
                         (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
                     };
                     let p = match (mode, kind, parts) {
                         (2, _, _) => {
-                            let c = map.part(usize::from(raw[(y * tw + x) * parts]) * 3, 3).unwrap_or(&[0; 3]);
+                            let c = map
+                                .part(usize::from(raw[(y * tw + x) * parts]) * 3, 3)
+                                .unwrap_or(&[0; 3]);
                             [c[0], c[1], c[2], if parts > 1 { value(1) } else { 255 }]
                         }
                         (_, _, 1) => grey(value(0)),
@@ -1331,8 +1508,16 @@ fn xcf(d: &[u8]) -> Option<DynamicImage> {
 
 fn half(v: u16) -> f32 {
     let (e, m) = (i32::from(v >> 10 & 31), f32::from(v & 1023));
-    let n = if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) };
-    if v & 0x8000 != 0 { -n } else { n }
+    let n = if e == 0 {
+        m * 2f32.powi(-24)
+    } else {
+        (1.0 + m / 1024.0) * 2f32.powi(e - 15)
+    };
+    if v & 0x8000 != 0 {
+        -n
+    } else {
+        n
+    }
 }
 
 /// GIMP packs each byte of every pixel in a run of its own.
@@ -1422,7 +1607,10 @@ fn aseprite(d: &[u8]) -> Option<DynamicImage> {
         let size = room(w, h, depth)?;
         let mut raw = Vec::new();
         if kind == 2 {
-            flate2::read::ZlibDecoder::new(c.get(26..)?).take(size as u64).read_to_end(&mut raw).ok()?;
+            flate2::read::ZlibDecoder::new(c.get(26..)?)
+                .take(size as u64)
+                .read_to_end(&mut raw)
+                .ok()?;
         } else {
             raw.extend_from_slice(c.get(26..)?);
         }
@@ -1471,6 +1659,10 @@ pub(crate) fn jpeg2000(d: &[u8]) -> Option<DynamicImage> {
             let [r, g, b] = [0, 1, 2].map(|i| ((255 - u32::from(p[i])) * k / 255) as u8);
             return Some([r, g, b, a]);
         }
-        Some(if plain < 3 { [p[0], p[0], p[0], a] } else { [p[0], p[1], p[2], a] })
+        Some(if plain < 3 {
+            [p[0], p[0], p[0], a]
+        } else {
+            [p[0], p[1], p[2], a]
+        })
     })
 }

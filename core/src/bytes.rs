@@ -32,16 +32,31 @@ pub(crate) trait Bytes {
         self.le64(at).map(f64::from_bits)
     }
     fn n16(&self, at: usize, big: bool) -> Option<u16> {
-        if big { self.be16(at) } else { self.le16(at) }
+        if big {
+            self.be16(at)
+        } else {
+            self.le16(at)
+        }
     }
     fn n32(&self, at: usize, big: bool) -> Option<u32> {
-        if big { self.be32(at) } else { self.le32(at) }
+        if big {
+            self.be32(at)
+        } else {
+            self.le32(at)
+        }
     }
     /// Latin text of a fixed size, up to the first zero.
     fn words(&self, at: usize, size: usize) -> Option<String> {
         let b = self.part(at, size)?;
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-        Some(b[..end].iter().map(|&c| c as char).collect::<String>().trim().to_string())
+        Some(
+            b[..end]
+                .iter()
+                .map(|&c| c as char)
+                .collect::<String>()
+                .trim()
+                .to_string(),
+        )
     }
 }
 

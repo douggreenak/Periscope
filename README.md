@@ -57,25 +57,33 @@ And everything else:
 
 | Files | What you see |
 |---|---|
-| STL, OBJ, 3MF, PLY, OFF, AMF, glTF, GLB | The model, shaded in one colour. Drag to turn, scroll to zoom |
+| STL, OBJ, 3MF, PLY, OFF, AMF, glTF, GLB, FBX, Collada, 3DS, LWO, VRML, X3D, USDA, VOX | The model, shaded in one colour. Drag to turn, scroll to zoom |
 | STEP, IGES | The model's edges, as lines, with assemblies put together |
 | DXF | The drawing in one colour, without its text and dimensions |
 | G-code | The path of the nozzle or cutter |
-| DWG, SolidWorks, Inventor, Fusion (F3D), FreeCAD, SketchUp, Blender | The preview picture stored in the file, if there is one |
-| EPS, Krita, OpenRaster, Sketch, Pages, Numbers, Keynote | The same |
-| PDF, Illustrator | Its pages |
-| TTF, OTF, TTC, WOFF | A sample of the font |
+| LAS, PCD, XYZ | The points of a scan; molecules as balls |
+| Shapefile, GeoJSON, KML, GPX | The outlines and tracks, without a map behind |
+| Gerber, drill files, HPGL, MicroStation 7 | The board or plot, as drawn |
+| DICOM, FITS, DPX, Cineon | The picture. Not for diagnosis |
+| DWG, DWF, SolidWorks, Inventor, Fusion (F3D), Revit, Rhino, CATIA, Solid Edge, FreeCAD, SketchUp, 3ds Max, Blender | The preview picture stored in the file, if there is one |
+| EPS, Krita, OpenRaster, Sketch, Affinity, CorelDRAW, InDesign, Figma, XD, Pages, Numbers, Keynote | The same |
+| PDF, Illustrator, comics (CBZ, CBR, CBT) | Its pages |
+| TTF, OTF, TTC, WOFF, WOFF2, EOT, Type 1, BDF | A sample of the font |
 | Audio | A player |
 | Text and code | The text, up to the first 1 MB |
-| Word, Excel, PowerPoint (old and new), OpenDocument, RTF, EPUB | The words, without layout |
+| Word, Excel, PowerPoint (old and new), OpenDocument, WordPerfect, Works, Publisher, Visio, OneNote, InDesign IDML, XPS, RTF, EPUB, Kindle, FictionBook | The words, without layout |
 | EML, MSG | The message and the names of its attachments |
-| SQLite | Its tables, with the first 50 rows of each |
-| ZIP, 7z, RAR, TAR, ISO, CAB, DEB, RPM, CPIO | A list of what is inside |
-| GZ, BZ2, XZ, ZST | What is inside, or a list if that is a TAR |
+| SQLite, dBase | Its tables and rows |
+| Access, Parquet, Avro, HDF5, NumPy, MATLAB | What tables, columns or arrays are in it |
+| EXE, DLL, SO, DYLIB, Java, WebAssembly | What it is, what it uses and what it offers |
+| PCAP, EVTX, MIDI, torrents, shortcuts, binary PLIST | What is in it, in words |
+| ZIP, 7z, RAR, TAR, ISO, CAB, DEB, RPM, CPIO, LZH, ARJ, ACE, ZOO, StuffIt, MSI, Snap, AppImage | A list of what is inside |
+| GZ, BZ2, XZ, ZST, LZ, LZMA, LZ4, Z, BR | What is inside, or a list if that is a TAR |
+| Disk images (DMG, IMG, VHD, VMDK, VDI, QCOW2) | Their size and partitions |
 | Folders | A way in |
 | Anything else | Its first 32 KB, as text or a hex dump |
 
-[docs/FILE-TYPES.md](docs/FILE-TYPES.md) lists about 500 file types and how well each is supported.
+[docs/FILE-TYPES.md](docs/FILE-TYPES.md) lists more than 500 file types and how well each is supported.
 
 A file with an unknown extension, or none, is recognised by its contents. Camera sidecar files
 (XMP, THM, AAE, DOP, PP3) beside a photo of the same name are left out of the list.

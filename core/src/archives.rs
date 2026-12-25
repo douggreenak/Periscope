@@ -16,13 +16,13 @@ fn bad(why: &str) -> io::Error {
 pub(crate) fn list(path: &Path, format: &str) -> Option<io::Result<String>> {
     Some(match format {
         "7z" => seven(path),
-        "rar" => rar(path),
+        "rar" | "cbr" => rar(path, &mut Vec::new()),
         "iso" => iso(path),
         "cab" => cab(path),
         "deb" | "ar" => ar(path),
         "cpio" => File::open(path).and_then(|f| cpio(BufReader::new(f), "CPIO archive")),
         "rpm" => rpm(path),
-        "tar" => File::open(path).and_then(|f| tar(BufReader::new(f))),
+        "tar" | "cbt" => File::open(path).and_then(|f| tar(BufReader::new(f))),
         "tgz" | "gz" | "bz2" | "xz" | "zst" => compressed(path),
         _ => return None,
     })
@@ -113,21 +113,32 @@ fn vint(data: &mut &[u8]) -> Option<u64> {
     None
 }
 
-fn rar(path: &Path) -> io::Result<String> {
+/// A file kept unpacked: its name, where it starts and its size.
+type Place = (String, u64, u64);
+
+/// The files in a RAR archive that were stored without packing, as pictures
+/// often are.
+pub(crate) fn rar_places(path: &Path) -> Vec<Place> {
+    let mut places = Vec::new();
+    let _ = rar(path, &mut places);
+    places
+}
+
+fn rar(path: &Path, places: &mut Vec<Place>) -> io::Result<String> {
     let mut file = BufReader::new(File::open(path)?);
     let mut magic = [0; 8];
     file.read_exact(&mut magic)?;
     let mut rows = Vec::new();
     let mut hidden = false;
     if magic[6] == 1 {
-        while let Some(more) = rar5(&mut file, &mut rows, &mut hidden) {
+        while let Some(more) = rar5(&mut file, &mut rows, &mut hidden, places) {
             if !more || rows.len() > MAX_ENTRIES {
                 break;
             }
         }
     } else {
         file.seek(SeekFrom::Start(7))?;
-        while let Some(more) = rar4(&mut file, &mut rows, &mut hidden) {
+        while let Some(more) = rar4(&mut file, &mut rows, &mut hidden, places) {
             if !more || rows.len() > MAX_ENTRIES {
                 break;
             }
@@ -143,7 +154,12 @@ fn rar(path: &Path) -> io::Result<String> {
 }
 
 /// Reads one block; `Some(false)` at the end.
-fn rar5(file: &mut (impl Read + Seek), rows: &mut Vec<Row>, hidden: &mut bool) -> Option<bool> {
+fn rar5(
+    file: &mut (impl Read + Seek),
+    rows: &mut Vec<Row>,
+    hidden: &mut bool,
+    places: &mut Vec<Place>,
+) -> Option<bool> {
     // A checksum, then the size of what follows, itself of variable length.
     let mut start = [0; 4];
     file.read_exact(&mut start).ok()?;
@@ -173,10 +189,13 @@ fn rar5(file: &mut (impl Read + Seek), rows: &mut Vec<Row>, hidden: &mut bool) -
             // The time and the checksum are there only if marked.
             let skip = if about & 2 != 0 { 4 } else { 0 } + if about & 4 != 0 { 4 } else { 0 };
             h = h.get(skip..)?;
-            vint(&mut h)?;
+            let packing = vint(&mut h)?;
             vint(&mut h)?;
             let length = vint(&mut h)? as usize;
             let name = String::from_utf8_lossy(h.get(..length)?).into_owned();
+            if packing >> 7 & 7 == 0 && data == size {
+                places.push((name.clone(), file.stream_position().ok()?, size));
+            }
             rows.push((name, (about & 1 == 0).then_some(size)));
         }
         4 => {
@@ -191,7 +210,12 @@ fn rar5(file: &mut (impl Read + Seek), rows: &mut Vec<Row>, hidden: &mut bool) -
     Some(true)
 }
 
-fn rar4(file: &mut (impl Read + Seek), rows: &mut Vec<Row>, hidden: &mut bool) -> Option<bool> {
+fn rar4(
+    file: &mut (impl Read + Seek),
+    rows: &mut Vec<Row>,
+    hidden: &mut bool,
+    places: &mut Vec<Place>,
+) -> Option<bool> {
     let mut start = [0; 7];
     file.read_exact(&mut start).ok()?;
     let kind = start[2];
@@ -222,6 +246,10 @@ fn rar4(file: &mut (impl Read + Seek), rows: &mut Vec<Row>, hidden: &mut bool) -
             // An encoded Unicode name may follow the plain one.
             let name = name.split(|&b| b == 0).next().unwrap_or(name);
             let name = String::from_utf8_lossy(name).replace('\\', "/");
+            // The method is a letter from '0', which is none; bit 2 is a password.
+            if header.get(18) == Some(&0x30) && data == size && flags & 4 == 0 {
+                places.push((name.clone(), file.stream_position().ok()?, size));
+            }
             rows.push((name, (flags & 0xe0 != 0xe0).then_some(size)));
         }
         0x7b => return Some(false),

@@ -61,7 +61,7 @@ fn utf16(data: &[u8]) -> String {
 }
 
 /// Windows' Western alphabet: Latin-1 with punctuation in the gap.
-fn western(b: u8) -> char {
+pub(crate) fn western(b: u8) -> char {
     const GAP: [char; 32] = [
         '€', ' ', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', ' ', 'Ž', ' ', ' ', '‘',
         '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', ' ', 'ž', 'Ÿ',
@@ -362,7 +362,7 @@ fn rtf(data: &[u8]) -> String {
 
 // ---- Web pages, for books and mail ----
 
-fn html(source: &str) -> String {
+pub(crate) fn html(source: &str) -> String {
     let mut out = String::new();
     let mut rest = source;
     while let Some(open) = rest.find('<') {

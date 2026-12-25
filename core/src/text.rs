@@ -30,7 +30,15 @@ fn read(path: &Path) -> io::Result<String> {
     }
     let format = crate::format::of(path);
     let listed = match format.as_str() {
-        "docx" | "odt" | "odp" | "ods" | "pptx" | "xlsx" | "xlsm" => Some(office(path, &format)),
+        "docx" | "odt" | "odp" | "ods" | "odg" | "pptx" | "xlsx" | "xlsm" => {
+            Some(office(path, &format))
+        }
+        "docm" | "dotx" | "dotm" => Some(office(path, "docx")),
+        "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Some(office(path, "pptx")),
+        "xltx" | "xltm" => Some(office(path, "xlsx")),
+        f if crate::papers::EXTENSIONS.contains(&f) => crate::papers::read(path, f).map(Ok),
+        f if crate::packages::EXTENSIONS.contains(&f) => crate::packages::list(path, f).map(Ok),
+        f if crate::reports::EXTENSIONS.contains(&f) => crate::reports::read(path, f).map(Ok),
         _ => crate::archives::list(path, &format).or_else(|| crate::documents::read(path, &format)),
     };
     // Whatever cannot be read as what it claims to be is shown as it is.
@@ -68,6 +76,16 @@ fn read(path: &Path) -> io::Result<String> {
     })
 }
 
+/// XML as UTF-8, which some programs write otherwise.
+pub(crate) fn utf8(data: Vec<u8>) -> Vec<u8> {
+    match data.as_slice() {
+        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => {
+            decode(&data, false).map_or(data, String::into_bytes)
+        }
+        _ => data,
+    }
+}
+
 /// Contents from inside something else, of which the full size is not known.
 pub(crate) fn show(data: &[u8], cut: bool) -> String {
     let mut out = decode(data, cut).unwrap_or_else(|| hex(data, data.len() as u64));
@@ -79,7 +97,7 @@ pub(crate) fn show(data: &[u8], cut: bool) -> String {
 
 /// `data` as text, if that is what it is.
 fn decode(data: &[u8], cut: bool) -> Option<String> {
-    let utf16 = |data: &[u8], little: bool| {
+    let utf16 = |data: &[u8], little: bool| -> Option<String> {
         let units = data.chunks_exact(2).map(|c| {
             if little {
                 u16::from_le_bytes([c[0], c[1]])
@@ -87,13 +105,19 @@ fn decode(data: &[u8], cut: bool) -> Option<String> {
                 u16::from_be_bytes([c[0], c[1]])
             }
         });
-        char::decode_utf16(units)
+        let text: String = char::decode_utf16(units)
             .map(|c| c.unwrap_or('\u{fffd}'))
-            .collect()
+            .collect();
+        // Other files may begin with the same two bytes.
+        let odd = text
+            .chars()
+            .filter(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+            .count();
+        (odd * 50 <= text.len()).then_some(text)
     };
     match data {
-        [0xff, 0xfe, rest @ ..] => return Some(utf16(rest, true)),
-        [0xfe, 0xff, rest @ ..] => return Some(utf16(rest, false)),
+        [0xff, 0xfe, rest @ ..] => return utf16(rest, true),
+        [0xfe, 0xff, rest @ ..] => return utf16(rest, false),
         _ => {}
     }
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
@@ -115,7 +139,7 @@ fn decode(data: &[u8], cut: bool) -> Option<String> {
     }
 }
 
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     match n {
         0..1000 => format!("{n} bytes"),
         1000..1_000_000 => format!("{:.1} kB", n as f64 / 1e3),
@@ -296,7 +320,7 @@ pub(crate) fn entry<R: Read + Seek>(
     Ok(data)
 }
 
-fn reference(e: &quick_xml::events::BytesRef) -> Option<char> {
+pub(crate) fn reference(e: &quick_xml::events::BytesRef) -> Option<char> {
     if let Ok(Some(c)) = e.resolve_char_ref() {
         return Some(c);
     }
@@ -361,7 +385,9 @@ fn words(xml: &[u8], shared: &[String], out: &mut String) {
                         value = at.and_then(|i| shared.get(i)).cloned().unwrap_or_default();
                     }
                     // Formulas are not what the sheet shows.
-                    b"f" => value.clear(),
+                    // Nor are the places of drawings what a page says.
+                    b"f" | b"posOffset" | b"pctPosHOffset" | b"pctPosVOffset" | b"align"
+                    | b"pctWidth" | b"pctHeight" | b"instrText" => value.clear(),
                     b"c" | b"table-cell" => value.push('\t'),
                     b"p" | b"h" | b"row" | b"table-row" => value.push('\n'),
                     _ => {}
