@@ -47,6 +47,7 @@ pub(crate) fn is_known(ext: &str) -> bool {
         AUDIO_EXTENSIONS,
         TEXT_EXTENSIONS,
         crate::models::EXTENSIONS,
+        crate::rasters::EXTENSIONS,
         crate::previews::EXTENSIONS,
         &["ts"],
     ]
@@ -80,7 +81,7 @@ fn kind_of_name(path: &Path) -> MediaKind {
             None => MediaKind::Text,
         };
     }
-    if crate::models::EXTENSIONS.contains(&ext) {
+    if crate::models::EXTENSIONS.contains(&ext) || crate::rasters::EXTENSIONS.contains(&ext) {
         return MediaKind::Image;
     }
     if PHOTO_EXTENSIONS.contains(&ext) || DRAWN_EXTENSIONS.contains(&ext) {

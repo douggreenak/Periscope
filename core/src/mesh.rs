@@ -64,7 +64,7 @@ impl Mesh {
             .map(|p| p[2]);
         let first = heights.next().unwrap_or(0.0);
         // Drawings are made to be seen from above, even with a little depth.
-        let flat = format == "dxf" || z_up && heights.all(|z| z == first);
+        let flat = matches!(format.as_str(), "dxf" | "kml" | "gpx" | "geojson") || z_up && heights.all(|z| z == first);
         if z_up && !flat {
             for p in triangles
                 .iter_mut()
@@ -163,6 +163,9 @@ impl Mesh {
         } else {
             (w.min(h) as f32 / 650.0).clamp(2.0, 6.0) as usize
         };
+        // A few thousand loose points need to be large to show at all.
+        let dots = self.triangles.is_empty() && self.lines.iter().take(50).all(|[a, b]| a == b);
+        let thick = if dots && self.lines.len() < 20_000 { 8 } else { thick };
         let strokes: Vec<[Point; 2]> = self
             .lines
             .par_iter()

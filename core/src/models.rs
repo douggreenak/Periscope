@@ -13,10 +13,12 @@ use crate::mesh::{too_many, Point, Triangle, MAX_FILE, MAX_TRIANGLES};
 
 pub(crate) const EXTENSIONS: &[&str] = &[
     "ply", "off", "amf", "gltf", "glb", "dxf", "gcode", "gco", "nc", "ngc", "bgcode", "step",
-    "stp", "p21", "iges", "igs",
+    "stp", "p21", "iges", "igs", "fbx", "dae", "3ds", "lwo", "wrl", "vrml", "x3d", "usda", "vox", "las",
+    "pcd", "xyz", "gbr", "ger", "gtl", "gbl", "gto", "gbo", "gts", "gbs", "gko", "drl", "plt", "hpgl",
+    "shp", "geojson", "kml", "gpx",
 ];
 
-const MAX_LINES: usize = 6_000_000;
+pub(crate) const MAX_LINES: usize = 6_000_000;
 /// Curves are drawn as this many straight pieces to a full turn.
 const TURN: f64 = 64.0;
 
@@ -29,7 +31,7 @@ pub(crate) struct Drawing {
 }
 
 impl Drawing {
-    fn line(&mut self, a: [f64; 3], b: [f64; 3]) -> Result<(), Error> {
+    pub(crate) fn line(&mut self, a: [f64; 3], b: [f64; 3]) -> Result<(), Error> {
         if self.lines.len() >= MAX_LINES {
             return Err(too_many());
         }
@@ -37,14 +39,19 @@ impl Drawing {
         Ok(())
     }
 
-    fn path(&mut self, points: &[[f64; 3]]) -> Result<(), Error> {
+    pub(crate) fn path(&mut self, points: &[[f64; 3]]) -> Result<(), Error> {
         for pair in points.windows(2) {
             self.line(pair[0], pair[1])?;
         }
         Ok(())
     }
 
-    fn face(&mut self, points: &[Point]) -> Result<(), Error> {
+    pub(crate) fn dots(&mut self, points: &[Point]) {
+        let skip = points.len().div_ceil(MAX_LINES).max(1);
+        self.lines = points.iter().step_by(skip).map(|&p| [p, p]).collect();
+    }
+
+    pub(crate) fn face(&mut self, points: &[Point]) -> Result<(), Error> {
         for pair in points.windows(2).skip(1) {
             if self.triangles.len() >= MAX_TRIANGLES {
                 return Err(too_many());
@@ -55,7 +62,7 @@ impl Drawing {
     }
 }
 
-fn single(p: [f64; 3]) -> Point {
+pub(crate) fn single(p: [f64; 3]) -> Point {
     p.map(|v| v as f32)
 }
 
@@ -72,14 +79,15 @@ pub(crate) fn open(path: &Path, format: &str) -> Result<Drawing, Error> {
         "dxf" => dxf(&data)?,
         "step" | "stp" | "p21" => step(&data)?,
         "iges" | "igs" => iges(&data)?,
-        _ => gcode(&data)?,
+        "gcode" | "gco" | "nc" | "ngc" => gcode(&data)?,
+        _ => crate::shapes::open(&data, format)?,
     };
     let fine = |p: &Point| p.iter().all(|v| v.is_finite());
     drawing.lines.retain(|l| l.iter().all(fine));
     Ok(drawing)
 }
 
-fn tokens(data: &[u8]) -> impl Iterator<Item = &str> {
+pub(crate) fn tokens(data: &[u8]) -> impl Iterator<Item = &str> {
     data.split(|b| b.is_ascii_whitespace())
         .filter(|w| !w.is_empty())
         .filter_map(|w| std::str::from_utf8(w).ok())
@@ -207,8 +215,7 @@ fn ply(data: &[u8]) -> Result<Drawing, Error> {
     }
     // A scan without surfaces: its points.
     if out.triangles.is_empty() {
-        let skip = points.len().div_ceil(MAX_LINES).max(1);
-        out.lines = points.iter().step_by(skip).map(|&p| [p, p]).collect();
+        out.dots(&points);
     }
     Ok(out)
 }
@@ -334,13 +341,13 @@ fn amf(data: &[u8]) -> Result<Drawing, Error> {
 // ---- glTF ----
 
 /// Column-major, as glTF writes them.
-type Matrix = [f64; 16];
-const UNMOVED: Matrix = [
+pub(crate) type Matrix = [f64; 16];
+pub(crate) const UNMOVED: Matrix = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
 /// `a` applied after `b`.
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     let mut out = [0.0; 16];
     for column in 0..4 {
         for row in 0..4 {
@@ -350,7 +357,7 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     out
 }
 
-fn transform(m: &Matrix, p: [f64; 3]) -> [f64; 3] {
+pub(crate) fn transform(m: &Matrix, p: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
 }
 
@@ -606,7 +613,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -614,7 +621,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let length = dot(a, a).sqrt();
     (length > 1e-12 && length.is_finite()).then(|| a.map(|v| v / length))
 }

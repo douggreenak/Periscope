@@ -27,6 +27,9 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 zune-core = "0.5"
 zune-jpeg = "0.5"
 hayro = "0.10"
+hayro-jpeg2000 = "0.6"
+weezl = "0.1.12"
+brotli-decompressor = "5"
 quick-xml = "0.38"
 tar = "0.4.47"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

@@ -82,6 +82,13 @@ fn decode_any(path: &Path) -> Result<Image, Error> {
     match ext.as_str() {
         "jxl" => return jxl(path),
         "psd" | "psb" => return psd(path),
+        f if crate::rasters::EXTENSIONS.contains(&f) => {
+            let data = read_capped(path, 1024 * 1024 * 1024)?;
+            let picture = std::panic::catch_unwind(|| crate::rasters::read(&data, f))
+                .unwrap_or(None)
+                .ok_or(Error::Unsupported)?;
+            return Ok(finish(picture, None));
+        }
         _ => {}
     }
 

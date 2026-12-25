@@ -1,6 +1,7 @@
 //! Shared core of Periscope: folder browsing, image decoding and caching.
 
 mod archives;
+mod bytes;
 mod decode;
 mod develop;
 mod disk;
@@ -16,7 +17,9 @@ mod pixels;
 mod preview;
 mod previews;
 mod psd;
+mod rasters;
 mod scene;
+mod shapes;
 mod text;
 mod update;
 
