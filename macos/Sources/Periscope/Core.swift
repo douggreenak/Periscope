@@ -69,6 +69,9 @@ final class Loader: @unchecked Sendable {
         withPaths(urls) { ps_loader_prefetch(handle, $0, $1) }
     }
 
+    /// Lets go of every picture kept.
+    func rest() { ps_loader_rest(handle) }
+
     /// Screen-sized pictures to make ready, most urgent first.
     func readAhead(_ urls: [URL]) {
         withPaths(urls) { ps_loader_read_ahead(handle, $0, $1) }
@@ -267,5 +270,18 @@ func exportTargets(_ url: URL) -> [ExportTarget] {
         guard parts.count == 3 else { return nil }
         return ExportTarget(
             id: String(parts[0]), name: String(parts[1]), download: Int(parts[2]) ?? 0)
+    }
+}
+
+/// Whether folders opened from now on list hidden files.
+func showHidden(_ show: Bool) { ps_show_hidden(show ? 1 : 0) }
+
+/// Kinds of files and the extensions under each, for picking default apps.
+func typeGroups() -> [(name: String, types: [String])] {
+    guard let text = ps_type_groups() else { return [] }
+    defer { ps_string_free(text) }
+    return String(cString: text).split(separator: "\n").map {
+        let parts = $0.split(separator: "\t").map(String.init)
+        return (parts[0], Array(parts.dropFirst()))
     }
 }

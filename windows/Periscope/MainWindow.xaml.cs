@@ -94,6 +94,8 @@ public sealed partial class MainWindow : Window
             Refresh();
         };
         Wire();
+        WireFiles();
+        ApplyHidden();
         RestoreWindow();
         WireUpdates();
         ShowMessage("Press Ctrl+O, or drop a file or folder here.");
@@ -102,6 +104,7 @@ public sealed partial class MainWindow : Window
             Root.Focus(FocusState.Programmatic);
             if (path != null) Open(path);
             CheckForUpdatesSoon();
+            KeepMenu();
         };
     }
 
@@ -228,10 +231,7 @@ public sealed partial class MainWindow : Window
         ActualButton.Click += (_, _) => ActualSize();
         FullScreenButton.Click += (_, _) => ToggleFullScreen();
         CopyButton.Click += (_, _) => Copy();
-        ShowButton.Click += (_, _) =>
-        {
-            if (CurrentFile is { } file) Shell.ShowInExplorer(file);
-        };
+        ShowButton.Click += (_, _) => ShowInExplorer();
         ExportButton.Click += (_, _) => Export();
 
         // Preview: arrows must reach us before the scroller or buttons use them.
@@ -296,12 +296,12 @@ public sealed partial class MainWindow : Window
     private void OnKey(object sender, KeyRoutedEventArgs e)
     {
         // A dialog's keys pass through here too: typing in one is not a command.
-        if (asking) return;
+        if (asking || InMenu(e)) return;
         var handled = true;
         var video = Player.Visibility == Visibility.Visible;
-        if (e.Key == VirtualKey.Up && e.KeyStatus.IsMenuKeyDown)
+        if (FileKey(e))
         {
-            GoUp();
+            repeating = false;
             e.Handled = true;
             return;
         }
@@ -309,7 +309,7 @@ public sealed partial class MainWindow : Window
         if (!InGrid && TextView.Visibility == Visibility.Visible &&
             (e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown
                 or VirtualKey.Home or VirtualKey.End ||
-             e.Key == VirtualKey.C && Down(VirtualKey.Control) && TextView.SelectionLength > 0))
+             e.Key is VirtualKey.A or VirtualKey.C && Down(VirtualKey.Control)))
             return;
         // Every picture passed gets seen: a held key waits for the screen.
         var flips = !InGrid && !Down(VirtualKey.Control) && !Down(VirtualKey.Shift) && !video &&
@@ -339,7 +339,6 @@ public sealed partial class MainWindow : Window
         else if (Down(VirtualKey.Control))
         {
             if (e.Key == VirtualKey.O) ChooseFile();
-            else if (e.Key == VirtualKey.C) Copy();
             else if (e.Key == VirtualKey.E)
             {
                 if (InGrid && Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
@@ -362,7 +361,7 @@ public sealed partial class MainWindow : Window
             case VirtualKey.Left when video && Down(VirtualKey.Shift): Seek(-5); break;
             case VirtualKey.Right when video && Down(VirtualKey.Shift): Seek(5); break;
             case VirtualKey.G: ToggleGrid(); break;
-            case VirtualKey.S or VirtualKey.F5: ToggleSlideshow(); break;
+            case VirtualKey.S: ToggleSlideshow(); break;
             case VirtualKey.M: player.IsMuted = !player.IsMuted; break;
             case VirtualKey.L: player.IsLoopingEnabled = !player.IsLoopingEnabled; break;
             case VirtualKey.F2: Rename(); break;
@@ -406,7 +405,7 @@ public sealed partial class MainWindow : Window
         e.Handled = handled;
     }
 
-    private void Open(string path)
+    private void ShowPath(string path)
     {
         StopSlideshow();
         if (Native.OpenFolder(path, settings.Sort, settings.Descending, settings.MediaOnly) is not { } folder)
@@ -479,6 +478,7 @@ public sealed partial class MainWindow : Window
         var wanted = keep ?? before;
         var found = folder.Files.FindIndex(f => string.Equals(f, wanted, StringComparison.OrdinalIgnoreCase));
         var changed = !files.SequenceEqual(folder.Files);
+        var marked = InGrid && keep == null ? Tiles.SelectedItems.OfType<string>().ToHashSet() : new();
         files.Clear();
         files.AddRange(folder.Files);
         // If the current file has gone, stay at its place in the order.
@@ -498,9 +498,22 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            Strip.SelectedIndex = Tiles.SelectedIndex = index;
+            Strip.SelectedIndex = index;
+            // Listing the same files again must not undo a longer highlight.
+            if (changed || keep != null)
+            {
+                Tiles.SelectedIndex = index;
+                if (inGrid)
+                {
+                    Tiles.ScrollIntoView(Tiles.SelectedItem);
+                    FocusTile();
+                }
+            }
             UpdateTitle();
         }
+        if (!changed || marked.Count < 2 || !InGrid) return;
+        foreach (var kept in files.Where(marked.Contains))
+            if (!Tiles.SelectedItems.Contains(kept)) Tiles.SelectedItems.Add(kept);
     }
 
     /// <summary>Makes again any thumbnail on screen whose file has been written to.</summary>
@@ -647,18 +660,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         var target = Path.Combine(Path.GetDirectoryName(file)!, wanted + extension);
-        try
+        player.Source = null;
+        await Work("Rename", Stack.New, done =>
         {
-            player.Source = null;
             // Refuses to replace another file.
             if (isFolder) Directory.Move(file, target);
             else File.Move(file, target);
-            Refresh(target);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            await Tell("Cannot rename", e.Message);
-        }
+            done.Add(new Moved(file, target));
+        });
     }
 
     private bool asking;
@@ -693,14 +702,21 @@ public sealed partial class MainWindow : Window
             0, 1   Fit window, actual size
             R, Shift+R   Rotate
             F   Full screen
-            S, F5   Slideshow
+            S   Slideshow
             T, I   Thumbnails, details
             Space   Play or pause, or next picture
             Shift+← →   Skip 5 seconds of video
             M, L   Mute, repeat video
-            F2   Rename
-            Delete   Move to Recycle Bin
-            Ctrl+O, Ctrl+C   Open, copy
+            Ctrl+O   Open a file
+            Ctrl+Enter   Open in the default program
+            Ctrl+X, Ctrl+C, Ctrl+V   Cut, copy, paste
+            Ctrl+Z, Ctrl+Y   Undo, redo
+            F2, Ctrl+Shift+N   Rename, new folder
+            Delete, Shift+Delete   Recycle Bin, delete for good
+            Alt+←, Alt+→   Back, forward
+            Ctrl+L, Ctrl+F, F3   Go to folder, find, find next
+            Ctrl+Shift+C, Alt+Enter   Copy path, properties
+            F5, Ctrl+,   List again, settings
             Ctrl+E   Export to another format
             """;
         await Ask(new ContentDialog
@@ -769,7 +785,7 @@ public sealed partial class MainWindow : Window
             Title = TitleText.Text = "Periscope";
             CountText.Text = "";
             DetailRows.Children.Clear();
-            ShowMessage("No pictures left in this folder.");
+            ShowMessage("This folder is empty.");
             return;
         }
         UpdateTitle();
@@ -1292,26 +1308,5 @@ public sealed partial class MainWindow : Window
         picker.FileTypeFilter.Add("*");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, Handle);
         if (await picker.PickSingleFileAsync() is { } file) Open(file.Path);
-    }
-
-    private void Trash()
-    {
-        if (CurrentFile is not { } file) return;
-        player.Source = null;
-        if (!Shell.Recycle(Handle, file)) return;
-        var inGrid = InGrid;
-        files.RemoveAt(index);
-        SetFiles();
-        index = Math.Min(index, files.Count - 1);
-        Show();
-        if (inGrid) EnterGrid();
-    }
-
-    private async void Copy()
-    {
-        if (CurrentFile is not { } file) return;
-        var package = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
-        package.SetStorageItems(new[] { await StorageFile.GetFileFromPathAsync(file) });
-        Clipboard.SetContent(package);
     }
 }

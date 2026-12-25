@@ -5,62 +5,70 @@ import UniformTypeIdentifiers
 final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation,
     NSWindowDelegate
 {
-    private let loader: Loader
-    private let pictureView = PictureView()
-    private let strip: Strip
-    private let grid: Strip
-    private var zoom: Int?
-    private var sort = SortOrder(rawValue: UserDefaults.standard.integer(forKey: "sort")) ?? .name
-    private var descending = UserDefaults.standard.bool(forKey: "descending")
+    let loader: Loader
+    let pictureView = PictureView()
+    let strip: Strip
+    let grid: Strip
+    var zoom: Int?
+    var sort = SortOrder(rawValue: UserDefaults.standard.integer(forKey: "sort")) ?? .name
+    var descending = UserDefaults.standard.bool(forKey: "descending")
     /// The folder being shown, and the watch on it.
-    private var directory: URL?
-    private var watch: DispatchSourceFileSystemObject?
-    private var rescan: DispatchWorkItem?
+    var directory: URL?
+    var watch: DispatchSourceFileSystemObject?
+    var rescan: DispatchWorkItem?
     /// The watch on the file on screen, and its state when it was read.
-    private var fileWatch: DispatchSourceFileSystemObject?
-    private var shownStamp = ""
-    private var slideshow: Timer?
-    private var muted = false
-    private var repeats = false
-    private var endObserver: NSObjectProtocol?
-    private let details = DetailsView()
-    private let content = ContentView()
-    private lazy var exporter = Exporter(viewer: self, loader: loader)
+    var fileWatch: DispatchSourceFileSystemObject?
+    var shownStamp = ""
+    var slideshow: Timer?
+    var muted = false
+    var repeats = false
+    var endObserver: NSObjectProtocol?
+    let details = DetailsView()
+    let content = ContentView()
+    lazy var exporter = Exporter(viewer: self, loader: loader)
     /// Which change of picture the full-quality version has arrived for.
-    private var sharp = 0
+    var sharp = 0
     /// Screen-sized pictures made ready for flipping.
-    private static let flipAhead = 24
-    private static let flipBehind = 4
+    static let flipAhead = 24
+    static let flipBehind = 4
     /// How long flipping must pause before full decodes and videos start.
-    private static let flipPause: TimeInterval = 0.15
+    static let flipPause: TimeInterval = 0.15
     /// Which change of picture has reached the screen.
-    private var shown = 0
+    var shown = 0
     /// The keypress being handled is a held key repeating.
-    private var repeating = false
+    var repeating = false
     /// Waits for flipping to pause before the slower work.
-    private var settle: DispatchWorkItem?
-    private let playerView = AVPlayerView()
-    private let message = NSTextField(wrappingLabelWithString: "")
-    private let card = CardView()
-    private let textView = TextFileView()
-    private let pager = Pager()
+    var settle: DispatchWorkItem?
+    let playerView = AVPlayerView()
+    let message = NSTextField(wrappingLabelWithString: "")
+    let card = CardView()
+    let textView = TextFileView()
+    let pager = Pager()
     /// Names sound files, over the player's controls.
-    private let soundName = NSTextField(labelWithString: "")
-    private var mediaOnly = UserDefaults.standard.bool(forKey: "mediaOnly")
+    let soundName = NSTextField(labelWithString: "")
+    var places = Places()
+    /// What was last looked for by name.
+    var sought = ""
+    /// The window stands in for Quick Look: Space and Esc close it.
+    var peeking = false
+    var onPeekEnd: (() -> Void)?
+    /// Whether the app goes on without a window.
+    var staysOpen: () -> Bool = { false }
+    var mediaOnly = UserDefaults.standard.bool(forKey: "mediaOnly")
     /// The model or PDF on screen, and how it is being looked at.
-    private var scene: Scene?
-    private var page = 0
-    private var view = (yaw: Float(0.6), pitch: Float(0.5), zoom: Float(1))
-    private var drawing = false
-    private var redraw = false
-    private var files: [URL] = []
-    private var index = 0
+    var scene: Scene?
+    var page = 0
+    var view = (yaw: Float(0.6), pitch: Float(0.5), zoom: Float(1))
+    var drawing = false
+    var redraw = false
+    var files: [URL] = []
+    var index = 0
     /// 1 after moving forwards, -1 after moving back.
-    private var direction = 1
+    var direction = 1
     /// Bumped on every change of picture, so late results are dropped.
-    private var generation = 0
-    private var statusObservation: NSKeyValueObservation?
-    private let queue = DispatchQueue(label: "decode", qos: .userInitiated, attributes: .concurrent)
+    var generation = 0
+    var statusObservation: NSKeyValueObservation?
+    let queue = DispatchQueue(label: "decode", qos: .userInitiated, attributes: .concurrent)
 
     init(loader: Loader) {
         self.loader = loader
@@ -73,6 +81,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         window.collectionBehavior = .fullScreenPrimary
         window.acceptsMouseMovedEvents = true
         window.minSize = NSSize(width: 400, height: 300)
+        window.isReleasedWhenClosed = false
         window.center()
         window.setFrameAutosaveName("Viewer")
         super.init(window: window)
@@ -88,6 +97,10 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         for view in [pictureView, playerView, textView, card, grid, strip, details] as [NSView] {
             content.addSubview(view)
         }
+        content.onMenu = { [weak self] in self?.contextMenu() }
+        strip.onMenu = { [weak self] in self?.contextMenu() }
+        grid.onMenu = { [weak self] in self?.contextMenu() }
+        textView.onMenu = { [weak self] in self?.contextMenu() }
         content.exports = exporter.rows
         content.addSubview(exporter.rows)
         textView.isHidden = true
@@ -148,7 +161,40 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { mayClose() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // An export carries on if the app does.
+        staysOpen() || mayClose()
+    }
+
+    var onClose: (() -> Void)?
+
+    func windowWillClose(_ notification: Notification) {
+        rest()
+        onClose?()
+    }
+
+    /// Gives back what the pictures took up, once the window has gone.
+    func rest() {
+        generation += 1
+        settle?.cancel()
+        stopSlideshow()
+        stopVideo()
+        closeScene()
+        fileWatch?.cancel()
+        fileWatch = nil
+        watch?.cancel()
+        watch = nil
+        directory = nil
+        files = []
+        index = 0
+        places = Places()
+        window?.undoManager?.removeAllActions()
+        setFiles()
+        pictureView.show(nil)
+        textView.show("")
+        showMessage("Press ⌘O, or drop a file or folder here.")
+        loader.rest()
+    }
 
     /// Asks first if something is still being exported.
     func mayClose() -> Bool { exporter.mayClose() }
@@ -173,31 +219,43 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     var current: URL? { files.indices.contains(index) ? files[index] : nil }
 
-    func open(_ url: URL) {
+    func open(_ url: URL, remember: Bool = true) {
         stopSlideshow()
-        guard let folder = openFolder(url, sort: sort, descending: descending, mediaOnly: mediaOnly)
+        let before = place
+        guard let listing = openFolder(url, sort: sort, descending: descending, mediaOnly: mediaOnly)
         else {
-            showMessage("Cannot open \(url.lastPathComponent).")
+            // Often macOS has not allowed it, which only a setting changes.
+            let refused = access(url.path, R_OK) != 0 && errno == EPERM
+            showMessage(
+                "Cannot open \(url.lastPathComponent)."
+                    + (refused && !DiskAccess.granted
+                        ? "\nPeriscope needs Full Disk Access for this. Turn it on in Settings (⌘,)."
+                        : ""))
             return
         }
-        files = folder.files
-        index = folder.index
+        files = listing.files
+        index = listing.index
         var isDirectory: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-        follow(isDirectory.boolValue ? url : url.deletingLastPathComponent())
+        let folder = isDirectory.boolValue ? url : url.deletingLastPathComponent()
+        if remember, let before, before.folder.standardizedFileURL != folder.standardizedFileURL {
+            places.back.append(before)
+            places.forward = []
+        }
+        follow(folder)
         setFiles()
         show()
         // A folder opens as a grid, a file as that picture.
         if isDirectory.boolValue && !files.isEmpty { enterGrid() }
     }
 
-    private func setFiles() {
+    func setFiles() {
         strip.setFiles(files)
         grid.setFiles(files)
     }
 
     /// Notices files added to and removed from the folder.
-    private func follow(_ folder: URL) {
+    func follow(_ folder: URL) {
         directory = folder
         watch?.cancel()
         watch = watcher(folder)
@@ -205,7 +263,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     /// Calls for a new listing when `url` changes: a folder's entries, or a
     /// file's contents when it is overwritten in place.
-    private func watcher(_ url: URL) -> DispatchSourceFileSystemObject? {
+    func watcher(_ url: URL) -> DispatchSourceFileSystemObject? {
         let descriptor = Darwin.open(url.path, O_EVTONLY)
         guard descriptor >= 0 else { return nil }
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -224,7 +282,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     /// Lists the folder again, staying on `keep` or else the current file.
-    private func refresh(keep: URL? = nil) {
+    func refresh(keep: URL? = nil) {
         guard let directory,
             let folder = openFolder(
                 directory, sort: sort, descending: descending, mediaOnly: mediaOnly)
@@ -233,11 +291,13 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         let wanted = (keep ?? before)?.standardizedFileURL.path
         let found = folder.files.firstIndex { $0.standardizedFileURL.path == wanted }
         let changed = folder.files != files
+        let inGrid = !grid.isHidden
+        // Reloading drops the highlight; put it back on what is still there.
+        let kept = Set(keep == nil && inGrid && changed ? chosen : [])
         files = folder.files
         // If the current file has gone, stay at its place in the order.
         index = found ?? min(index, max(files.count - 1, 0))
         if changed { setFiles() }
-        let inGrid = !grid.isHidden
         strip.revalidate()
         grid.revalidate()
         let rewritten = current.map { fileStamp($0) != shownStamp } ?? false
@@ -246,12 +306,16 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             if inGrid { enterGrid() }
         } else {
             strip.select(index)
-            grid.select(index)
+            // A listing that is the same must not undo a longer highlight.
+            if changed || keep != nil { grid.select(index) }
             updateTitle()
+        }
+        if kept.count > 1 {
+            grid.highlight(files.indices.filter { kept.contains(files[$0]) })
         }
     }
 
-    private func updateTitle() {
+    func updateTitle() {
         guard let url = current else { return }
         window?.title = url.lastPathComponent
         var subtitle = "\(index + 1) of \(files.count)"
@@ -259,7 +323,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         window?.subtitle = subtitle
     }
 
-    private func enterGrid() {
+    func enterGrid() {
         guard !files.isEmpty else { return }
         stopSlideshow()
         stopVideo()
@@ -273,7 +337,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         updateTitle()
     }
 
-    private func leaveGrid(_ chosen: Int) {
+    func leaveGrid(_ chosen: Int) {
         guard files.indices.contains(chosen) else { return }
         index = chosen
         // The last picture viewed must not flash up while this one loads.
@@ -283,7 +347,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         show()
     }
 
-    private func stopVideo() {
+    func stopVideo() {
         statusObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
@@ -292,7 +356,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         soundName.stringValue = ""
     }
 
-    private func showOnly(_ view: NSView) {
+    func showOnly(_ view: NSView) {
         for candidate in [pictureView, playerView, textView, card, message, grid] as [NSView] {
             candidate.isHidden = candidate !== view
         }
@@ -302,7 +366,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         content.needsLayout = true
     }
 
-    private func showMessage(_ text: String) {
+    func showMessage(_ text: String) {
         message.stringValue = text
         showOnly(message)
         if current == nil {
@@ -313,7 +377,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     /// Puts the current file on screen: at once with whatever is ready, and in
     /// full once no other change follows.
-    private func show() {
+    func show() {
         generation += 1
         let generation = generation
         settle?.cancel()
@@ -329,7 +393,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         guard let url = current else {
             details.show([])
             pictureView.show(nil)
-            showMessage("No pictures left in this folder.")
+            showMessage("This folder is empty.")
             return
         }
         updateTitle()
@@ -372,7 +436,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             deadline: .now() + (repeating ? Self.flipPause : 0), execute: work)
     }
 
-    private func showQuick(_ picture: Picture, _ complete: Bool, _ generation: Int) {
+    func showQuick(_ picture: Picture, _ complete: Bool, _ generation: Int) {
         if sharp == generation { return }
         if complete {
             present(picture, generation)
@@ -385,14 +449,14 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         noteTiming("preview")
     }
 
-    private func noteTiming(_ what: String) {
+    func noteTiming(_ what: String) {
         if ProcessInfo.processInfo.environment["PERISCOPE_TIMING"] != nil {
             let ms = -launched.timeIntervalSinceNow * 1000
             FileHandle.standardError.write(Data("\(what) ready \(Int(ms)) ms after start\n".utf8))
         }
     }
 
-    private func settled(_ generation: Int) {
+    func settled(_ generation: Int) {
         guard self.generation == generation, grid.isHidden, let url = current else { return }
         showDetails()
         switch Kind.of(url) {
@@ -412,7 +476,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    private func showText(_ url: URL, _ generation: Int) {
+    func showText(_ url: URL, _ generation: Int) {
         queue.async {
             let text = fileText(url)
             DispatchQueue.main.async { [weak self] in
@@ -424,7 +488,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    private func closeScene() {
+    func closeScene() {
         scene = nil
         pager.isHidden = true
         pictureView.onTurn = nil
@@ -432,7 +496,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     /// Opens a model or PDF, so that it can be turned or paged through.
-    private func openScene(_ url: URL, _ generation: Int) {
+    func openScene(_ url: URL, _ generation: Int) {
         queue.async {
             // The picture of it says what is wrong, if anything.
             guard let opened = Scene(url) else { return }
@@ -455,7 +519,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    private func turn(_ by: Turn) {
+    func turn(_ by: Turn) {
         switch by {
         case .drag(let x, let y):
             view.yaw += Float(x) * 0.01
@@ -467,7 +531,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     /// Draws the model as now viewed; changes made meanwhile are drawn next.
-    private func drawModel() {
+    func drawModel() {
         guard let scene, scene.pages == 0 else { return }
         if drawing {
             redraw = true
@@ -497,7 +561,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    private func turnPage(_ by: Int) {
+    func turnPage(_ by: Int) {
         guard let scene, scene.pages > 1 else { return }
         let target = min(max(page + by, 0), scene.pages - 1)
         if target == page { return }
@@ -516,7 +580,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     @objc func previousPage(_ sender: Any?) { turnPage(-1) }
     @objc func nextPage(_ sender: Any?) { turnPage(1) }
 
-    private func loadFull(_ generation: Int) {
+    func loadFull(_ generation: Int) {
         guard let url = current else { return }
         queue.async { [loader] in
             let result = loader.load(url)
@@ -536,7 +600,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    private func present(_ picture: Picture, _ generation: Int) {
+    func present(_ picture: Picture, _ generation: Int) {
         sharp = generation
         shown = generation
         if !grid.isHidden { return }
@@ -547,7 +611,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         if picture.frames.count > 1 { animate(picture, 0, generation) }
     }
 
-    private func play(_ url: URL, _ generation: Int) {
+    func play(_ url: URL, _ generation: Int) {
         let item = AVPlayerItem(url: url)
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
@@ -572,7 +636,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     /// Has the pictures coming up made ready, mostly in the direction of travel.
-    private func readAhead() {
+    func readAhead() {
         let count = files.count
         if count == 0 { return }
         var seen = Set<Int>()
@@ -584,7 +648,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         loader.readAhead(wanted)
     }
 
-    private func animate(_ picture: Picture, _ frame: Int, _ generation: Int) {
+    func animate(_ picture: Picture, _ frame: Int, _ generation: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + picture.frames[frame].delay) {
             [weak self] in
             guard let self, self.generation == generation else { return }
@@ -594,7 +658,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    private func prefetch() {
+    func prefetch() {
         var wanted: [URL] = []
         let count = files.count
         // Nearest first: the next one, the one just left, then further ahead.
@@ -607,7 +671,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         loader.prefetch(wanted)
     }
 
-    private func go(to target: Int) {
+    func go(to target: Int) {
         guard !files.isEmpty else { return }
         let wrapped = (target % files.count + files.count) % files.count
         if wrapped != index || !grid.isHidden {
@@ -646,7 +710,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         content.needsLayout = true
     }
 
-    private func stopSlideshow() {
+    func stopSlideshow() {
         guard slideshow != nil else { return }
         slideshow?.invalidate()
         slideshow = nil
@@ -692,41 +756,6 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         refresh()
     }
 
-    @objc func renameItem(_ sender: Any?) {
-        selectFromGrid()
-        guard let url = current else { return }
-        // Only the name is edited: losing the extension by accident would
-        // leave a file that nothing recognises.
-        // A folder's dots are part of its name.
-        let ext = Kind.of(url) == .folder ? "" : url.pathExtension
-        let field = NSTextField(
-            string: ext.isEmpty
-                ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent)
-        field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
-        let alert = NSAlert()
-        alert.messageText = "Rename"
-        alert.informativeText = ext.isEmpty ? "" : "The extension .\(ext) is kept."
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        alert.beginSheetModal(for: window!) { [weak self] response in
-            let name = field.stringValue
-            guard response == .alertFirstButtonReturn, !name.isEmpty, !name.contains("/") else {
-                return
-            }
-            var target = url.deletingLastPathComponent().appendingPathComponent(name)
-            if !ext.isEmpty { target = target.appendingPathExtension(ext) }
-            do {
-                // Refuses to replace another file.
-                try FileManager.default.moveItem(at: url, to: target)
-                self?.refresh(keep: target)
-            } catch {
-                NSAlert(error: error).runModal()
-            }
-        }
-    }
-
     @objc func showShortcuts(_ sender: Any?) {
         let alert = NSAlert()
         alert.messageText = "Keyboard Shortcuts"
@@ -734,7 +763,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             ← →   Previous, next
             Home, End   First, last
             G   Grid of thumbnails
-            Return, ⌘↑   Open folder, go up
+            Return   Open folder
             Page Up, Page Down   Turn PDF pages
             + −, mouse wheel   Zoom
             0, 1   Fit window, actual size
@@ -745,20 +774,32 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             Space   Play or pause, or next picture
             Shift ← →   Skip 5 seconds of video
             M, L   Mute, repeat video
+            ⌘C, ⌘V, ⌥⌘V   Copy, paste, move here
+            ⌘D, ⌃⌘A   Duplicate, make alias
+            ⌘⌫, ⌥⌘⌫   Move to Trash, delete at once
+            ⌘Z, ⇧⌘Z   Undo, redo
+            ⇧⌘N   New folder
+            ⌘[, ⌘]   Back, forward
+            ⌘↑, ⌘↓   Folder above, open
+            ⇧⌘G   Go to folder
+            ⌘F, ⌘G   Find by name, find next
+            ⇧⌘.   Hidden files
+            ⌘1, ⌘4   Grid, gallery
+            ⌘I, ⌥⌘C   Get info, copy pathname
+            ⌥⌘O   Open in the default app
             ⌘E   Export to another format
-            ⌘⌫   Move to Trash
             """
         alert.beginSheetModal(for: window!)
     }
 
-    private func seek(_ seconds: Double) {
+    func seek(_ seconds: Double) {
         guard let player = playerView.player else { return }
         let time = player.currentTime() + CMTime(seconds: seconds, preferredTimescale: 600)
         player.seek(to: max(time, .zero), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     /// In the grid, file commands act on the highlighted file.
-    private func selectFromGrid() {
+    func selectFromGrid() {
         if !grid.isHidden, let chosen = grid.selected { index = chosen }
     }
 
@@ -798,23 +839,6 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     @objc func rotateRight(_ sender: Any?) { pictureView.rotate(clockwise: true) }
     @objc func rotateLeft(_ sender: Any?) { pictureView.rotate(clockwise: false) }
 
-    @objc func moveToTrash(_ sender: Any?) {
-        selectFromGrid()
-        guard let url = current else { return }
-        do {
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        } catch {
-            NSAlert(error: error).beginSheetModal(for: window!)
-            return
-        }
-        let inGrid = !grid.isHidden
-        files.remove(at: index)
-        setFiles()
-        index = min(index, max(files.count - 1, 0))
-        show()
-        if inGrid { enterGrid() }
-    }
-
     @objc func toggleStrip(_ sender: Any?) {
         let shown = !UserDefaults.standard.bool(forKey: "thumbnails")
         UserDefaults.standard.set(shown, forKey: "thumbnails")
@@ -829,7 +853,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         showDetails()
     }
 
-    private func showDetails() {
+    func showDetails() {
         guard !details.isHidden, let url = current else { return }
         let generation = generation
         queue.async {
@@ -840,19 +864,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         }
     }
 
-    @objc func copy(_ sender: Any?) {
-        guard let url = current else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([url as NSURL])
-    }
-
     @objc func exportItem(_ sender: Any?) {
         selectFromGrid()
         if let url = current { exporter.ask(url) }
-    }
-
-    @objc func showInFinder(_ sender: Any?) {
-        if let url = current { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -868,6 +882,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             item.state = mediaOnly ? .on : .off
             return true
         }
+        if let allowed = allows(item) { return allowed }
         let always: [Selector] = [
             #selector(openDocument(_:)), #selector(showShortcuts(_:)),
             #selector(fullScreenButton(_:)),
@@ -880,6 +895,11 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty { return false }
         // A sheet has its own keys.
         if window?.attachedSheet != nil { return false }
+        if peeking && (event.keyCode == 49 || event.keyCode == 53) {
+            // Held down, Space would close it as soon as it opened.
+            if !event.isARepeat { onPeekEnd?() }
+            return true
+        }
         if !grid.isHidden {
             // Arrows and Return belong to the grid.
             switch event.charactersIgnoringModifiers {
@@ -889,6 +909,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             default:
                 if event.keyCode == 53 {
                     toggleGrid(nil)
+                } else if event.keyCode == 49, let at = grid.selected {
+                    // As Space does in Finder.
+                    leaveGrid(at)
                 } else if event.keyCode == 117 {
                     moveToTrash(nil)
                 } else {
@@ -967,12 +990,16 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     // MARK: Toolbar
 
-    private let items: [(id: String, label: String, symbol: String, action: Selector)] = [
+    let items: [(id: String, label: String, symbol: String, action: Selector)] = [
         ("previous", "Previous", "chevron.left", #selector(previousItem(_:))),
         ("next", "Next", "chevron.right", #selector(nextItem(_:))),
         ("grid", "Grid", "square.grid.2x2", #selector(toggleGrid(_:))),
         ("up", "Folder Above", "arrow.up", #selector(goUp(_:))),
         ("rotate", "Rotate", "rotate.right", #selector(rotateRight(_:))),
+        (
+            "default", "Open in Default App", "arrow.up.forward.app",
+            #selector(openInDefault(_:))
+        ),
         ("export", "Export", "square.and.arrow.up", #selector(exportItem(_:))),
         ("trash", "Move to Trash", "trash", #selector(moveToTrash(_:))),
         (
@@ -984,7 +1011,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .init("previous"), .init("next"), .init("up"), .flexibleSpace, .init("grid"), .init("rotate"),
-            .init("export"), .init("trash"), .init("fullscreen"),
+            .init("default"), .init("export"), .init("trash"), .init("fullscreen"),
         ]
     }
 
@@ -1011,13 +1038,18 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
 /// Lays out the picture, the thumbnails below it and the details beside it,
 /// and takes dropped files.
-private final class ContentView: NSView {
+final class ContentView: NSView {
     var fill: [NSView] = []
     var strip: NSView?
     /// Exports under way, just above the thumbnails.
     var exports: NSStackView?
     var details: NSView?
     var onDrop: ((URL) -> Void)?
+    var onMenu: (() -> NSMenu?)?
+
+    /// Right clicks on the picture and whatever else has no menu of its own.
+    override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }
+
     /// In full screen the row lies over the picture, out of sight until the
     /// pointer comes near the bottom.
     var fullScreen = false {

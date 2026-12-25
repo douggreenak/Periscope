@@ -36,13 +36,27 @@ final class CardView: NSView {
 }
 
 /// Text to read, select and copy.
-final class TextFileView: NSView {
+final class TextFileView: NSView, NSTextViewDelegate {
+    var onMenu: (() -> NSMenu?)?
+
+    /// The file's commands follow those of the text.
+    func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at index: Int) -> NSMenu? {
+        guard let ours = onMenu?() else { return menu }
+        let copy = NSMenuItem(title: "Copy Text", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        copy.target = view
+        copy.isEnabled = view.selectedRange().length > 0
+        ours.insertItem(copy, at: 0)
+        ours.insertItem(.separator(), at: 1)
+        return ours
+    }
+
     private let scroll = NSTextView.scrollableTextView()
     var text: NSTextView { scroll.documentView as! NSTextView }
 
     init() {
         super.init(frame: .zero)
         text.isEditable = false
+        text.delegate = self
         text.isRichText = false
         text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         text.textContainerInset = NSSize(width: 12, height: 10)

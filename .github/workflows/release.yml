@@ -33,6 +33,9 @@ jobs:
       - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - run: cargo test --release --locked -p periscope-core
       - name: Build a universal app and disk image
+        env:
+          SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           UNIVERSAL=1 VERSION="$version" ./macos/build.sh

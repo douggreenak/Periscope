@@ -15,7 +15,7 @@ final class Updater: NSObject, NSMenuItemValidation {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    private var automatic: Bool {
+    var automatic: Bool {
         get { UserDefaults.standard.object(forKey: Self.automaticKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Self.automaticKey) }
     }
@@ -23,6 +23,9 @@ final class Updater: NSObject, NSMenuItemValidation {
     init(viewer: ViewerController) {
         self.viewer = viewer
     }
+
+    /// Set once the app is on its way out for a new copy.
+    private(set) var restarting = false
 
     /// The daily check, a moment after start so it cannot slow the first picture.
     func checkSoon() {
@@ -280,6 +283,7 @@ final class Updater: NSObject, NSMenuItemValidation {
             return
         }
         if let sheet = viewer.window?.attachedSheet { viewer.window?.endSheet(sheet) }
+        restarting = true
         NSApp.terminate(nil)
     }
 }

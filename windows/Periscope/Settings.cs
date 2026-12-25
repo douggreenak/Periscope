@@ -15,6 +15,9 @@ public sealed class Settings
     public bool AutoUpdate { get; set; } = true;
     /// <summary>Leaves folders and other files out of the listing.</summary>
     public bool MediaOnly { get; set; }
+    public bool ShowHidden { get; set; }
+    /// <summary>Whether Explorer's right-click menu should offer Periscope.</summary>
+    public bool ExplorerMenu { get; set; } = true;
     /// <summary>When updates were last looked for, in seconds since 1970.</summary>
     public long UpdateChecked { get; set; }
 

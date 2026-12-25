@@ -36,6 +36,5 @@ for size in 16 32 128 256 512; do
     sips -z $((size * 2)) $((size * 2)) icon.png --out build/icon.iconset/icon_${size}x${size}@2x.png >/dev/null
 done
 iconutil -c icns build/icon.iconset -o "$app/Contents/Resources/Periscope.icns"
-# Ad-hoc signature: runs on this Mac. Distribution needs a Developer ID.
-codesign --force --sign - "$app"
+sh sign.sh "$app"
 echo "Built macos/$app"

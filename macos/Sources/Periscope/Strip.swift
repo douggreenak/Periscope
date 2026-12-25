@@ -6,6 +6,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
 
     /// A click in the row, or a double click or Return in the grid.
     var onChoose: ((Int) -> Void)?
+    var onMenu: (() -> NSMenu?)?
     private let grid = ThumbnailView()
     private let isGrid: Bool
     private let loader: Loader
@@ -33,6 +34,16 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         grid.dataSource = self
         grid.delegate = self
         grid.isSelectable = true
+        grid.allowsMultipleSelection = asGrid
+        grid.onMenu = { [weak self] index in
+            guard let self else { return nil }
+            // Within a longer highlight the commands are for all of it.
+            if let index, !self.selection.contains(index) {
+                self.select(index, scroll: false)
+                if !asGrid { self.onChoose?(index) }
+            }
+            return index == nil && asGrid && self.selection.isEmpty ? nil : self.onMenu?()
+        }
         grid.backgroundColors = [.clear]
         grid.register(Cell.self, forItemWithIdentifier: Cell.id)
         grid.frame = bounds
@@ -65,13 +76,19 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         if !stale.isEmpty { grid.reloadItems(at: stale) }
     }
 
-    var selected: Int? { grid.selectionIndexPaths.first?.item }
+    var selection: [Int] { grid.selectionIndexPaths.map(\.item).sorted() }
+    var selected: Int? { selection.first }
 
-    func select(_ index: Int) {
+    func highlight(_ indexes: [Int]) {
+        grid.selectionIndexPaths = Set(indexes.map { IndexPath(item: $0, section: 0) })
+    }
+
+    func select(_ index: Int, scroll: Bool = true) {
         guard files.indices.contains(index) else { return }
         let path = IndexPath(item: index, section: 0)
         grid.layoutSubtreeIfNeeded()
         grid.selectionIndexPaths = [path]
+        if !scroll { return }
         grid.scrollToItems(
             at: [path], scrollPosition: isGrid ? .centeredVertically : .centeredHorizontally)
     }
@@ -143,6 +160,11 @@ private final class Thumbnail {
 /// Reports double clicks and Return.
 private final class ThumbnailView: NSCollectionView {
     var onOpen: (() -> Void)?
+    var onMenu: ((Int?) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onMenu?(indexPathForItem(at: convert(event.locationInWindow, from: nil))?.item)
+    }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)

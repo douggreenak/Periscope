@@ -70,6 +70,15 @@ internal static unsafe class Native
     [DllImport(Dll)] public static extern nuint ps_exporting(IntPtr loader);
     [DllImport(Dll)] public static extern void ps_export_stop(IntPtr loader);
 
+    [DllImport(Dll)] public static extern void ps_show_hidden(int show);
+    [DllImport(Dll)] private static extern IntPtr ps_type_groups();
+
+    /// <summary>Kinds of files to pick between, each with its extensions.</summary>
+    public static List<(string Name, string[] Types)> TypeGroups() =>
+        Take(ps_type_groups()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split('\t'))
+            .Select(parts => (parts[0], parts[1..])).ToList();
+
     /// <summary>The formats a file can be saved in, the likeliest first. Reads the file.</summary>
     public static List<ExportTarget> ExportTargets(string path)
     {

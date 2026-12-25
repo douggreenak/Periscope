@@ -36,6 +36,11 @@
             </AppBarButton>
             <AppBarSeparator />
             <AppBarButton x:Name="RotateButton" Icon="Rotate" Label="Rotate" ToolTipService.ToolTip="Rotate (R)" />
+            <AppBarButton x:Name="DefaultButton" Label="Open in default program" ToolTipService.ToolTip="Open in default program (Ctrl+Enter)">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE8A7;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <AppBarButton x:Name="ExportButton" Label="Export (Ctrl+E)" ToolTipService.ToolTip="Export (Ctrl+E)">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xEDE1;" />
@@ -55,6 +60,7 @@
                 <AppBarButton x:Name="FullScreenButton" Label="Full screen (F)" />
                 <AppBarButton x:Name="SlideshowButton" Label="Slideshow (S)" />
                 <AppBarToggleButton x:Name="MediaOnlyButton" Label="Photos and videos only" />
+                <AppBarToggleButton x:Name="HiddenButton" Label="Hidden files" />
                 <AppBarButton Label="Sort by">
                     <AppBarButton.Flyout>
                         <MenuFlyout>
@@ -71,7 +77,12 @@
                 <AppBarButton x:Name="RenameButton" Label="Rename… (F2)" />
                 <AppBarButton x:Name="OpenWithButton" Label="Open with…" />
                 <AppBarButton x:Name="ShowButton" Label="Show in Explorer" />
+                <AppBarButton x:Name="PasteButton" Label="Paste (Ctrl+V)" />
+                <AppBarButton x:Name="NewFolderButton" Label="New folder… (Ctrl+Shift+N)" />
+                <AppBarButton x:Name="GoToButton" Label="Go to folder… (Ctrl+L)" />
+                <AppBarButton x:Name="FindButton" Label="Find… (Ctrl+F)" />
                 <AppBarSeparator />
+                <AppBarButton x:Name="SettingsButton" Label="Settings (Ctrl+,)" />
                 <AppBarButton x:Name="UpdateButton" Label="Check for updates…" />
                 <AppBarToggleButton x:Name="AutoUpdateButton" Label="Check automatically" />
                 <AppBarButton x:Name="HelpButton" Label="Keyboard shortcuts (F1)" />
@@ -107,7 +118,7 @@
             </ListView.ItemTemplate>
         </ListView>
 
-        <GridView x:Name="Tiles" Grid.Row="2" Grid.RowSpan="2" Visibility="Collapsed" SelectionMode="Single"
+        <GridView x:Name="Tiles" Grid.Row="2" Grid.RowSpan="2" Visibility="Collapsed" SelectionMode="Extended"
                   Padding="8">
             <GridView.ItemTemplate>
                 <DataTemplate>
@@ -167,6 +178,13 @@
                 </Button>
             </StackPanel>
         </Grid>
+
+        <Border x:Name="ToastBar" Grid.Row="2" Canvas.ZIndex="3" Padding="16,10" CornerRadius="8" Margin="20,0,20,24"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" Visibility="Collapsed">
+            <TextBlock x:Name="ToastText" TextWrapping="Wrap" />
+        </Border>
 
         <StackPanel x:Name="Exports" Grid.Row="2" Canvas.ZIndex="2" Spacing="8" Width="360" Margin="0,0,20,20"
                     HorizontalAlignment="Right" VerticalAlignment="Bottom" />

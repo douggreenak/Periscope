@@ -11,6 +11,23 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Periscope asks Finder which file is highlighted, to show it in place of Quick Look.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>To show the files you open there.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>To show the files you open there.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>To show the files you open there.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>To show the files you open there.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>To show the files you open there.</string>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key><dict><key>default</key><string>Open in Periscope</string></dict>
+            <key>NSMessage</key><string>openInPeriscope</string>
+            <key>NSPortName</key><string>Periscope</string>
+            <key>NSRequiredContext</key><dict/>
+            <key>NSSendFileTypes</key><array><string>public.item</string></array>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

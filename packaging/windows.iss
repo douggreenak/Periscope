@@ -265,6 +265,38 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 #emit FileType("fon")
 #emit FileType("fnt")
 #emit FileType("pyc")
+#emit FileType("exr")
+#emit FileType("hdr")
+#emit FileType("qoi")
+#emit FileType("ppm")
+#emit FileType("crw")
+#emit FileType("nrw")
+#emit FileType("sr2")
+#emit FileType("srf")
+#emit FileType("rwl")
+#emit FileType("srw")
+#emit FileType("x3f")
+#emit FileType("fff")
+#emit FileType("iiq")
+#emit FileType("erf")
+#emit FileType("kdc")
+#emit FileType("dcr")
+#emit FileType("mef")
+#emit FileType("mos")
+#emit FileType("mrw")
+#emit FileType("gpr")
+#emit FileType("flv")
+#emit FileType("mts")
+#emit FileType("m2ts")
+#emit FileType("vob")
+#emit FileType("mxf")
+#emit FileType("caf")
+#emit FileType("amr")
+#emit FileType("tsv")
+
+[UninstallRun]
+; Gives file types back, and takes Periscope out of Explorer's menu.
+Filename: "{app}\Periscope.exe"; Parameters: "--unregister"; RunOnceId: "Unregister"; Flags: skipifdoesntexist
 
 [Run]
 Filename: "{app}\Periscope.exe"; Description: "Open Periscope"; Flags: nowait postinstall skipifsilent
