@@ -74,6 +74,10 @@ fn turn(picture: &mut DynamicImage, orientation: Orientation) {
 /// Whether `data` is a TIFF-like file and no picture in it claims to be larger
 /// than a camera could make.
 fn sizes_are_sane(data: &[u8]) -> bool {
+    // The library reads no sizes from these before the check of the header.
+    if crate::preview::is_ciff(data) {
+        return true;
+    }
     let little = match data.get(..4) {
         // Plain TIFF, then Olympus's and Panasonic's own markers.
         Some(b"II*\0" | b"IIRO" | b"IIRS" | b"IIU\0") => true,

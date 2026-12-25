@@ -6,9 +6,9 @@ otherwise. A file with an unknown extension, or none, is recognised by its conte
 
 | Status | Meaning | Types |
 |---|---|---|
-| Tested | Opened a file made by other software and it looked or read right | 288 |
+| Tested | Opened a file made by other software and it looked or read right | 299 |
 | Lightly tested | Works with small samples made for the test; no file from everyday use tried | 67 |
-| Not tested | Built, but never tried with a file | 27 |
+| Not tested | Built, but never tried with a file | 16 |
 | Preview only | Shows the picture stored inside the file, not its real contents | 26 |
 | Preview only, not tested | Built to do the same, but never tried with a real file | 21 |
 | Contents only | Shown as the plain text or zip listing it is | 93 |
@@ -108,15 +108,15 @@ Tested means one real sample from [raw.pixls.us](https://raw.pixls.us) for each.
 | `.rwl` | Leica | Tested |  |
 | `.srw` | Samsung | Tested |  |
 | `.x3f` | Sigma | Tested |  |
-| `.crw` | Early Canon | Not tested |  |
-| `.dcr` `.kdc` | Kodak | Not tested |  |
-| `.iiq` | Phase One | Not tested |  |
-| `.mef` | Mamiya | Not tested |  |
-| `.mos` | Leaf | Not tested |  |
-| `.raw` | Several makers | Not tested |  |
-| `.sr2` `.srf` | Early Sony | Not tested |  |
-| `.fff` | Hasselblad and Imacon | Not tested |  |
-| `.gpr` | GoPro | Not tested |  |
+| `.crw` | Early Canon | Tested | Five cameras tried |
+| `.dcr` `.kdc` | Kodak | Tested | |
+| `.iiq` | Phase One | Tested | |
+| `.mef` | Mamiya | Tested | |
+| `.mos` | Leaf | Tested | |
+| `.raw` | Several makers | Tested | A Leica one. Those that are bare sensor data cannot be read |
+| `.sr2` `.srf` | Early Sony | Tested | |
+| `.fff` | Hasselblad and Imacon | Tested | |
+| `.gpr` | GoPro | Tested | |
 | `.braw` `.r3d` `.ari` | Cinema camera | Not supported |  |
 
 ## Video

@@ -536,3 +536,22 @@ fn hidden_files_are_shown_when_asked_for() {
         periscope_core::show_hidden(false);
     }
 }
+
+#[test]
+fn sensor_data_in_an_early_canon_file_is_no_picture() {
+    use image::{DynamicImage, ImageFormat};
+    let jpeg = |picture: DynamicImage| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut out, ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    };
+    let mut data = b"II\x1a\0\0\0HEAPCCDR".to_vec();
+    data.resize(26, 0);
+    // The sensor's is the larger, but grey.
+    data.extend(jpeg(DynamicImage::new_luma8(1800, 1200)));
+    data.extend(jpeg(DynamicImage::new_rgb8(900, 600)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.crw");
+    std::fs::write(&path, &data).unwrap();
+    assert_eq!(periscope_core::decode(&path).unwrap().width, 900);
+}

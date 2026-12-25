@@ -72,9 +72,14 @@ impl Container {
     }
 
     fn parse(data: Vec<u8>) -> Container {
+        let canon = is_ciff(&data);
         let jpegs = jpeg_starts(&data)
             .filter_map(|start| {
-                let (width, height) = jpeg_size(&data[start..])?;
+                let (width, height, colours) = jpeg_header(&data[start..])?;
+                // Early Canons keep even the sensor data as a grey JPEG.
+                if canon && colours == 1 {
+                    return None;
+                }
                 Some(Jpeg {
                     start,
                     width,
@@ -151,6 +156,11 @@ fn trim_bars(picture: &mut Image, shape: Jpeg) {
     (picture.width, picture.height) = (width, height);
 }
 
+/// Whether this is the container early Canon cameras used, for CRW files.
+pub(crate) fn is_ciff(data: &[u8]) -> bool {
+    data.get(6..14) == Some(b"HEAPCCDR")
+}
+
 /// Offsets that look like the start of a JPEG.
 pub(crate) fn jpeg_starts(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
     memchr::memmem::find_iter(data, &[0xff, 0xd8, 0xff])
@@ -162,10 +172,11 @@ fn is_first_marker(byte: u8) -> bool {
     matches!(byte, 0xc0 | 0xc4 | 0xdb | 0xe0..=0xef | 0xfe)
 }
 
-/// Size from a JPEG header. Lossless JPEG, used for sensor data, is skipped.
-fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+/// Width, height and number of colours from a JPEG header. Lossless JPEG, used
+/// for sensor data, is skipped.
+fn jpeg_header(data: &[u8]) -> Option<(u32, u32, u8)> {
     let mut at = 2;
-    while at + 9 <= data.len() {
+    while at + 10 <= data.len() {
         if data[at] != 0xff {
             return None;
         }
@@ -179,7 +190,7 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
             0xc0..=0xc2 => {
                 let height = u16::from_be_bytes([data[at + 5], data[at + 6]]) as u32;
                 let width = u16::from_be_bytes([data[at + 7], data[at + 8]]) as u32;
-                return (width > 0 && height > 0).then_some((width, height));
+                return (width > 0 && height > 0).then_some((width, height, data[at + 9]));
             }
             0xc3 | 0xd9 | 0xda => return None,
             _ => at += 2 + length,
