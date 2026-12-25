@@ -22,6 +22,8 @@ A fast viewer for every kind of file, with a native interface on each system.
   fast, and RAW files without a preview inside show something in about a third of the time.
 - **Windows: no more freezing** for a second or more on leaving a video that is still opening or
   cannot be played.
+- **Videos have thumbnails** on macOS and Linux too, on Linux where FFmpeg is installed or the file
+  manager has made one.
 - **TIFF** with a palette, with 2, 4, 10 or 12 bits, or packed with Zstandard, and bitmaps without
   a file header.
 - **Text in very long lines** opens at once, and JSON written in one line is indented.

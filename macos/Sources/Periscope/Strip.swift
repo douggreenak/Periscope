@@ -119,12 +119,13 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         cell.name.stringValue = url.lastPathComponent
         cell.name.isHidden = !isGrid && kind == .image
         let stamp = fileStamp(url)
-        let known = kind == .image ? cache.object(forKey: url as NSURL) : nil
+        let drawn = kind == .image || kind == .video
+        let known = drawn ? cache.object(forKey: url as NSURL) : nil
         cell.picture.image =
             known?.image
             ?? NSImage(systemSymbolName: symbol, accessibilityDescription: url.lastPathComponent)?
             .withSymbolConfiguration(.init(pointSize: isGrid ? 56 : 22, weight: .light))
-        if kind == .image && known?.stamp != stamp {
+        if drawn && known?.stamp != stamp {
             let job = BlockOperation { [loader, weak self, weak cell] in
                 guard let image = loader.thumbnail(url, size: 192) else { return }
                 let thumbnail = NSImage(cgImage: image, size: .zero)

@@ -254,7 +254,7 @@ fn factory(queue: &Arc<Queue>, width: i32, height: i32, named: bool) -> gtk::Sig
             label.set_visible(named || kind != MediaKind::Image);
         }
         image.set_icon_name(Some(icon(kind)));
-        if kind != MediaKind::Image {
+        if !matches!(kind, MediaKind::Image | MediaKind::Video) {
             let mut jobs = queue.jobs.lock().unwrap();
             jobs.retain(|j| j.target.upgrade().is_some_and(|t| t != image));
             return;
@@ -314,6 +314,20 @@ fn worker(queue: &Queue, loader: &Loader) {
 
 /// For formats only the system reads.
 fn system_thumbnail(path: &Path) -> Result<Arc<periscope_core::Image>, periscope_core::Error> {
+    if kind_of(path) == MediaKind::Video {
+        // One the file manager has made, if any.
+        let made = gio::File::for_path(path)
+            .query_info(
+                "thumbnail::path,thumbnail::is-valid",
+                gio::FileQueryInfoFlags::NONE,
+                gio::Cancellable::NONE,
+            )
+            .ok()
+            .filter(|i| i.boolean("thumbnail::is-valid"))
+            .and_then(|i| i.attribute_byte_string("thumbnail::path"))
+            .ok_or(periscope_core::Error::Unsupported)?;
+        return periscope_core::decode(Path::new(made.as_str())).map(Arc::new);
+    }
     crate::window::system_load(path, Some(SIZE as i32))
         .map(Arc::new)
         .map_err(periscope_core::Error::Failed)

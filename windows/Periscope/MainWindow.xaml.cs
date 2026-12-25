@@ -1186,6 +1186,13 @@ public sealed partial class MainWindow : Window
                     await target.SetSourceAsync(stream);
                     source = target;
                 }
+                // Videos Windows has no codec for, if FFmpeg is here.
+                else if (kind == Kind.Video && await loader.ThumbnailAsync(file, 192) is { } still)
+                {
+                    var target = new WriteableBitmap(still.Width, still.Height);
+                    still.Frames[0].Pixels.CopyTo(target.PixelBuffer);
+                    source = target;
+                }
             }
             if (source == null) return;
             if (thumbnails.Count > 600) thumbnails.Clear();

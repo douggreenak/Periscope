@@ -288,6 +288,17 @@ impl State {
     }
 }
 
+/// A small picture of a file, made anew. Of a video, one of its frames.
+fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
+    if crate::folder::kind_of(path) != crate::folder::MediaKind::Video {
+        return crate::preview::thumbnail(path, max);
+    }
+    let png = crate::export::media::frame(path, max).ok_or(Error::Unsupported)?;
+    let picture = image::load_from_memory_with_format(&png, image::ImageFormat::Png);
+    let picture = picture.map_err(|e| Error::Failed(e.to_string()))?;
+    Ok(crate::decode::finish(picture, None))
+}
+
 /// Releases a quick picture's claim even if a decoder panics.
 struct QuickBusy<'a>(&'a Shared, Key);
 
@@ -377,7 +388,7 @@ impl Shared {
         }
         let start = Instant::now();
         // A decoder bug must not take the app down from a background thread.
-        let image = std::panic::catch_unwind(|| crate::preview::thumbnail(path, max))
+        let image = std::panic::catch_unwind(|| thumbnail(path, max))
             .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())))?;
         if let Some(store) = store.filter(|_| start.elapsed() >= WORTH_KEEPING) {
             store.write(path, *modified, *length, max, &image);

@@ -5,7 +5,7 @@
 
 mod archives;
 mod fonts;
-mod media;
+pub(crate) mod media;
 mod models;
 mod pictures;
 mod tables;

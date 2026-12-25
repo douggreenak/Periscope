@@ -651,6 +651,44 @@ fn input(command: &mut Command, path: &Path) {
         .arg(named(path));
 }
 
+/// A picture out of a video, no larger than `max`, if FFmpeg is here already.
+pub(crate) fn frame(path: &Path, max: u32) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let path = std::path::absolute(path).ok()?;
+    let tool = tool()?;
+    // The very beginning is often black, but some videos are over by then.
+    ["1", "0"].iter().find_map(|start| {
+        let mut run = command(&tool);
+        run.args(["-v", "quiet", "-threads", "1", "-ss", start]);
+        input(&mut run, &path);
+        let size = format!("scale={max}:{max}:force_original_aspect_ratio=decrease,setsar=1");
+        run.args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf", &size])
+            .args(["-f", "image2pipe", "-c:v", "png", "pipe:1"]);
+        let mut child = run
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut pipe = child.stdout.take()?;
+        let read = std::thread::spawn(move || {
+            let mut data = Vec::new();
+            pipe.read_to_end(&mut data).ok().map(|_| data)
+        });
+        // A damaged file must not hold up the other thumbnails for long.
+        let begun = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) {
+            if begun.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        read.join().ok()?.filter(|data| !data.is_empty())
+    })
+}
+
 pub(super) fn convert(
     path: &Path,
     id: &'static str,

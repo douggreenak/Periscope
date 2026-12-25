@@ -1,3 +1,4 @@
+import AVFoundation
 import CPeriscope
 import CoreGraphics
 import Foundation
@@ -120,6 +121,7 @@ final class Loader: @unchecked Sendable {
 
     /// A small picture for the strip. Blocks.
     func thumbnail(_ url: URL, size: Int) -> CGImage? {
+        if Kind.of(url) == .video, let frame = videoFrame(url, size: size) { return frame }
         var status: Int32 = 0
         if let image = ps_loader_thumbnail(handle, url.path, UInt32(size), &status) {
             if case .success(let picture) = picture(from: image) {
@@ -163,6 +165,17 @@ final class Loader: @unchecked Sendable {
 
     private func picture(from image: OpaquePointer) -> Result<Picture, LoadError> {
         periscopePicture(image)
+    }
+
+    /// A frame near the start, of a video macOS can play. Blocks.
+    private func videoFrame(_ url: URL, size: Int) -> CGImage? {
+        let maker = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        maker.appliesPreferredTrackTransform = true
+        maker.maximumSize = CGSize(width: size, height: size)
+        // The very beginning is often black. Any frame near will do.
+        let start = CMTime(value: 1, timescale: 1)
+        return (try? maker.copyCGImage(at: start, actualTime: nil))
+            ?? (try? maker.copyCGImage(at: .zero, actualTime: nil))
     }
 
     /// ImageIO covers what the core does not: HEIC, AVIF, JPEG XL, PSD and more.

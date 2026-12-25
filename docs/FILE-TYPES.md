@@ -6,9 +6,9 @@ otherwise. A file with an unknown extension, or none, is recognised by its conte
 
 | Status | Meaning | Types |
 |---|---|---|
-| Tested | Opened a file made by other software and it looked or read right | 282 |
-| Lightly tested | Works with small samples made for the test; no file from everyday use tried | 49 |
-| Not tested | Built, but never tried with a file | 51 |
+| Tested | Opened a file made by other software and it looked or read right | 288 |
+| Lightly tested | Works with small samples made for the test; no file from everyday use tried | 67 |
+| Not tested | Built, but never tried with a file | 27 |
 | Preview only | Shows the picture stored inside the file, not its real contents | 26 |
 | Preview only, not tested | Built to do the same, but never tried with a real file | 21 |
 | Contents only | Shown as the plain text or zip listing it is | 93 |
@@ -26,7 +26,7 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 |---|---|---|---|
 | `.jpg` `.jpeg` `.jpe` `.jfif` | JPEG | Tested |  |
 | `.png` | PNG | Tested |  |
-| `.apng` | Animated PNG | Not tested | Tested only with a still picture |
+| `.apng` | Animated PNG | Lightly tested | |
 | `.gif` | GIF, still and animated | Tested |  |
 | `.webp` | WebP | Tested |  |
 | `.bmp` | Windows bitmap | Tested |  |
@@ -70,7 +70,7 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.miff` | ImageMagick | Tested | Unpacked ones only |
 | `.palm` | Palm bitmap | Tested | Only the 16-bit kind tested |
 | `.wpg` | WordPerfect graphic | Tested | Of version 2 and later only the photos |
-| `.iff` `.lbm` `.ilbm` | Amiga picture | Not tested |  |
+| `.iff` `.lbm` `.ilbm` | Amiga picture | Lightly tested | |
 | `.ktx` | Game texture | Tested | The common compressions |
 | `.ktx2` | Game texture, later kind | Not tested | The common compressions |
 | `.pvr` `.astc` | Other game texture | Tested |  |
@@ -137,13 +137,13 @@ Played by the system. Tested means a one-second sample played through on Linux w
 | `.ogv` | Ogg video | Tested |  |
 | `.vob` | DVD video | Tested |  |
 | `.wmv` `.asf` | Windows Media | Tested | Failed on the Linux test machine, which lacks the plug-in; should play on Windows |
-| `.3gp` `.3g2` | Phone video | Not tested |  |
-| `.divx` | DivX | Not tested |  |
-| `.m2v` | Bare MPEG-2 video | Not tested |  |
-| `.ogm` | Ogg media | Not tested |  |
-| `.rm` `.rmvb` | RealMedia | Not tested | Needs a system that can play it |
+| `.3gp` `.3g2` | Phone video | Lightly tested | |
+| `.divx` | DivX | Lightly tested | |
+| `.m2v` | Bare MPEG-2 video | Lightly tested | |
+| `.ogm` | Ogg media | Lightly tested | |
+| `.rm` `.rmvb` | RealMedia | Not tested | Needs a system that can play it. One made with FFmpeg stayed black on Linux |
 | `.swf` | Flash animation | Tested | One still: the fullest frame. It does not play |
-| `.h264` `.264` `.h265` `.265` `.hevc` `.y4m` | Bare video stream | Not tested | Needs a system that can play it |
+| `.h264` `.264` `.h265` `.265` `.hevc` `.y4m` | Bare video stream | Lightly tested | Needs a system that can play it |
 
 ## Audio
 
@@ -162,13 +162,13 @@ Tested on Linux with GStreamer, by playing a sample to its end without listening
 | `.mka` | Matroska audio | Tested |  |
 | `.wma` | Windows Media Audio | Tested | Failed on the Linux test machine, which lacks the plug-in; should play on Windows |
 | `.caf` | Core Audio | Tested | Failed on the Linux test machine, which lacks the plug-in; should play on macOS |
-| `.aifc` | Compressed AIFF | Not tested |  |
+| `.aifc` | Compressed AIFF | Lightly tested | On Linux uncompressed sound only |
 | `.amr` | Phone recording | Not tested |  |
 | `.au` `.snd` | Sun audio | Tested |  |
 | `.wv` | WavPack | Tested |  |
 | `.tta` | True Audio | Tested |  |
 | `.ape` | Monkey's Audio | Not tested |  |
-| `.dts` | DTS | Not tested |  |
+| `.dts` | DTS | Lightly tested | |
 | `.dsf` `.dff` | DSD | Not tested |  |
 | `.mid` `.midi` | MIDI | Tested | Its tracks, notes and length in words; not played |
 | `.mod` `.xm` `.it` `.s3m` | Tracker music | Tested | Title and samples in words; not played. `.xm`, `.it` and `.s3m` not tested |
@@ -259,7 +259,7 @@ Words are shown without layout, except where pages are drawn.
 | `.docx` | Word | Lightly tested |  |
 | `.doc` | Word 97 to 2003 | Tested |  |
 | `.xlsx` | Excel | Lightly tested |  |
-| `.xlsm` | Excel with macros | Not tested |  |
+| `.xlsm` | Excel with macros | Lightly tested | |
 | `.xls` | Excel 97 to 2003 | Tested |  |
 | `.xlsb` | Excel, binary | Tested |  |
 | `.pptx` | PowerPoint | Lightly tested |  |
@@ -332,8 +332,8 @@ Any file that is text is shown as text, whatever its extension, up to 1 MB. Ther
 | Extension | What it is | Status | Notes |
 |---|---|---|---|
 | `.ttf` | TrueType | Tested | A sample is drawn |
-| `.otf` | OpenType | Not tested | A sample is drawn |
-| `.ttc` | Font collection | Not tested | Only its first font |
+| `.otf` | OpenType | Tested | A sample is drawn |
+| `.ttc` | Font collection | Tested | Only its first font |
 | `.woff` | Web font | Lightly tested | A sample is drawn |
 | `.woff2` | Web font 2 | Tested | A sample is drawn |
 | `.eot` | Early web font | Tested | A sample is drawn |
@@ -366,7 +366,7 @@ Archives are listed. Except in comics, files inside cannot be opened or taken ou
 | `.lz` `.lzma` `.lz4` `.z` `.br` | Other compression | Tested | A tar is listed, anything else shown. `.br` not tested |
 | `.lzh` `.lha` | LZH | Tested |  |
 | `.arj` `.ace` `.zoo` `.sit` | Early archives | Not tested |  |
-| `.dmg` | macOS disk image | Not tested | Its size and parts, not its files |
+| `.dmg` | macOS disk image | Tested | Its size and parts, not its files |
 | `.img` | Raw disk image | Lightly tested | Its partitions, not its files |
 | `.vhd` `.vhdx` `.vmdk` `.vdi` `.qcow2` | Virtual disk | Tested | Its kind and size |
 | `.squashfs` `.snap` `.appimage` | Linux app image | Tested | `.appimage` not tested |
@@ -378,11 +378,11 @@ Archives are listed. Except in comics, files inside cannot be opened or taken ou
 |---|---|---|---|
 | `.exe` `.dll` `.sys` | Windows program | Tested | What it is, uses and offers |
 | `.so` `.o` `.a` | Unix library | Tested | What it is, uses and offers |
-| `.dylib` | macOS library | Not tested | What it is and uses |
+| `.dylib` | macOS library | Tested | What it is and uses |
 | `.hex` `.ihex` `.ihx` `.srec` `.s19` | Firmware, as text | Lightly tested | The bytes it stands for |
 | `.bin` `.rom` | Firmware | Not supported |  |
 | `.class` | Compiled Java | Tested | Fields and methods |
-| `.wasm` | WebAssembly | Not tested | What it needs and offers |
+| `.wasm` | WebAssembly | Tested | What it needs and offers |
 | `.pyc` | Compiled Python | Tested | Its version, names and words |
 | `.lnk` | Windows shortcut | Tested | Where it leads |
 | `.url` | Web shortcut | Contents only | Shown as text |
