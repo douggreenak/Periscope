@@ -29,5 +29,6 @@
   <ItemGroup>
     <None Include="$(CoreDll)" Link="periscope_core.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Periscope.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Periscope.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

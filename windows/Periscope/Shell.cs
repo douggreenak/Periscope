@@ -19,6 +19,28 @@ internal static class Shell
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShellInfo
+    {
+        public IntPtr Icon;
+        public int Index;
+        public uint Attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string Type;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfoW(string path, uint attributes, ref ShellInfo info, uint size, uint what);
+
+    /// <summary>What Explorer says in its Type column, such as "PNG File".</summary>
+    public static string TypeName(string path)
+    {
+        const uint TypeOnly = 0x400;
+        var info = new ShellInfo();
+        return SHGetFileInfoW(path, 0, ref info, (uint)Marshal.SizeOf<ShellInfo>(), TypeOnly) == IntPtr.Zero
+            ? "" : info.Type;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct OpenAs
     {
         public string File;

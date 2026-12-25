@@ -465,8 +465,9 @@ public sealed partial class MainWindow
         DefaultButton.Click += (_, _) => OpenDefault();
         GoToButton.Click += (_, _) => GoTo();
         FindButton.Click += (_, _) => Find();
-        NewFolderButton.Click += (_, _) => NewFolder();
-        PasteButton.Click += (_, _) => Paste();
+        OpenFileButton.Click += (_, _) => ChooseFile();
+        OpenFolderButton.Click += (_, _) => ChooseFolder();
+        AboutButton.Click += (_, _) => ShowAbout();
         HiddenButton.Click += (_, _) => ToggleHidden();
         SettingsButton.Click += (_, _) => ShowSettings();
         Tiles.SelectionChanged += (_, _) =>
@@ -498,7 +499,13 @@ public sealed partial class MainWindow
         if (sender != Stage)
         {
             var at = file == null ? -1 : files.IndexOf(file);
-            if (at < 0 && !InGrid) return;
+            if (at < 0)
+            {
+                // Beside the files: about the folder.
+                e.Handled = true;
+                ShowFolderMenu(Root, e.TryGetPosition(Root, out var beside) ? beside : null);
+                return;
+            }
             if (at >= 0 && !InGrid) Go(at);
             // Within a longer highlight the commands are for all of it.
             else if (at >= 0 && !Tiles.SelectedItems.Contains(file)) Tiles.SelectedIndex = at;
@@ -513,19 +520,45 @@ public sealed partial class MainWindow
     private bool InMenu(KeyRoutedEventArgs e) =>
         openMenu is { IsOpen: true } || e.OriginalSource is MenuFlyoutItemBase or MenuFlyoutPresenter;
 
-    private void ShowMenu(FrameworkElement on, Windows.Foundation.Point? at)
+    private static void Item(MenuFlyout menu, string text, string glyph, string key, Action action, bool enabled)
     {
-        if (directory == null) return;
-        var some = Chosen().Count > 0;
+        var item = new MenuFlyoutItem { Text = text, KeyboardAcceleratorTextOverride = key, IsEnabled = enabled };
+        if (glyph.Length > 0) item.Icon = new FontIcon { Glyph = glyph };
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
+    }
+
+    /// <summary>Where no file is: what can be done with the folder.</summary>
+    private void ShowFolderMenu(FrameworkElement on, Windows.Foundation.Point? at)
+    {
         var menu = new MenuFlyout();
         openMenu = menu;
-        void Add(string text, string glyph, string key, Action action, bool enabled = true)
+        Item(menu, "Open file…", "\uE8E5", "Ctrl+O", ChooseFile, true);
+        Item(menu, "Open folder…", "\uE838", "Ctrl+Shift+O", ChooseFolder, true);
+        if (directory != null)
         {
-            var item = new MenuFlyoutItem { Text = text, KeyboardAcceleratorTextOverride = key, IsEnabled = enabled };
-            if (glyph.Length > 0) item.Icon = new FontIcon { Glyph = glyph };
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Item(menu, "Paste", "\uE77F", "Ctrl+V", Paste, true);
+            Item(menu, "New folder…", "\uE8F4", "Ctrl+Shift+N", NewFolder, true);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Item(menu, "Folder above", "\uE74A", "Alt+Up", GoUp, UpButton.IsEnabled);
+            Item(menu, "List again", "\uE72C", "F5", () => Refresh(), true);
         }
+        menu.ShowAt(on, at ?? new Windows.Foundation.Point(on.ActualWidth / 2, on.ActualHeight / 3));
+    }
+
+    private void ShowMenu(FrameworkElement on, Windows.Foundation.Point? at)
+    {
+        var some = Chosen().Count > 0;
+        if (!some)
+        {
+            ShowFolderMenu(on, at);
+            return;
+        }
+        var menu = new MenuFlyout();
+        openMenu = menu;
+        void Add(string text, string glyph, string key, Action action, bool enabled = true) =>
+            Item(menu, text, glyph, key, action, enabled);
         if (!InGrid && TextView.Visibility == Visibility.Visible && TextView.SelectionLength > 0)
         {
             Add("Copy text", "", "Ctrl+C", () => TextView.CopySelectionToClipboard());

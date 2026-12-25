@@ -79,9 +79,9 @@ public sealed partial class MainWindow : Window
             if (playing != generation || InGrid) return;
             playing = -1;
             // MF_E_NO_AUDIO_PLAYBACK_DEVICE: nothing to do with the file.
-            ShowMessage(error.ExtendedErrorCode?.HResult == unchecked((int)0xC00D36FA)
-                ? "This computer has no speakers or headphones to play sound on."
-                : "Windows cannot play this file. A codec may be missing.");
+            if (error.ExtendedErrorCode?.HResult == unchecked((int)0xC00D36FA))
+                ShowTrouble("This computer has no speakers or headphones to play sound on.");
+            else ShowUnplayable();
         });
         timer.Tick += (_, _) => NextFrame();
         settle.Tick += (_, _) => Settled();
@@ -89,7 +89,7 @@ public sealed partial class MainWindow : Window
         {
             // A video plays to its end before the show moves on.
             var playing = player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
-            if (Player.Visibility != Visibility.Visible || !playing) Go(index + 1);
+            if (converting == null && (Player.Visibility != Visibility.Visible || !playing)) Go(index + 1);
         };
         rescan.Tick += (_, _) =>
         {
@@ -101,7 +101,8 @@ public sealed partial class MainWindow : Window
         ApplyHidden();
         RestoreWindow();
         WireUpdates();
-        ShowMessage("Press Ctrl+O, or drop a file or folder here.");
+        TitleIcon.Source = Icon;
+        ShowWelcome();
         Root.Loaded += (_, _) =>
         {
             Root.Focus(FocusState.Programmatic);
@@ -167,7 +168,9 @@ public sealed partial class MainWindow : Window
             : null;
         Strip.Visibility = settings.Thumbnails && !InGrid && (!full || revealed)
             ? Visibility.Visible : Visibility.Collapsed;
-        var details = settings.Details && !slideshow.IsEnabled && !InGrid;
+        StripButton.IsChecked = settings.Thumbnails;
+        DetailsButton.IsChecked = settings.Details;
+        var details = settings.Details && !slideshow.IsEnabled && !InGrid && CurrentFile != null;
         Details.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         // The panel sits beside the picture, not over it.
         Stage.Margin = new Thickness(0, 0, details ? Details.Width : 0, 0);
@@ -180,7 +183,6 @@ public sealed partial class MainWindow : Window
     {
         FullButton.Click += (_, _) => ToggleFullScreen();
         UpButton.Click += (_, _) => GoUp();
-        EnterButton.Click += (_, _) => EnterFolder();
         PageBackButton.Click += (_, _) => TurnPage(-1);
         PageForwardButton.Click += (_, _) => TurnPage(1);
         MediaOnlyButton.Click += (_, _) =>
@@ -205,8 +207,6 @@ public sealed partial class MainWindow : Window
         NextButton.Click += (_, _) => Go(index + 1);
         GridButton.Click += (_, _) => ToggleGrid();
         SlideshowButton.Click += (_, _) => ToggleSlideshow();
-        RenameButton.Click += (_, _) => Rename();
-        OpenWithButton.Click += (_, _) => OpenWith();
         HelpButton.Click += (_, _) => ShowShortcuts();
         SortName.Click += (_, _) => SortBy(SortOrder.Name);
         SortDate.Click += (_, _) => SortBy(SortOrder.Date);
@@ -230,11 +230,11 @@ public sealed partial class MainWindow : Window
         Strip.ContainerContentChanging += (_, e) => FillThumbnail(e);
         RotateButton.Click += (_, _) => Rotate(1);
         DeleteButton.Click += (_, _) => Trash();
+        Bar.Closed += (_, _) => { if (!asking) Root.Focus(FocusState.Programmatic); };
         FitButton.Click += (_, _) => Fit();
         ActualButton.Click += (_, _) => ActualSize();
-        FullScreenButton.Click += (_, _) => ToggleFullScreen();
-        CopyButton.Click += (_, _) => Copy();
-        ShowButton.Click += (_, _) => ShowInExplorer();
+        ZoomInButton.Click += (_, _) => ZoomBy(1.25f);
+        ZoomOutButton.Click += (_, _) => ZoomBy(0.8f);
         ExportButton.Click += (_, _) => Export();
 
         // Preview: arrows must reach us before the scroller or buttons use them.
@@ -298,6 +298,20 @@ public sealed partial class MainWindow : Window
 
     private void OnKey(object sender, KeyRoutedEventArgs e)
     {
+        if (Bar.IsOpen)
+        {
+            // The menu moves and chooses for itself; any other key puts it away.
+            if (e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right or VirtualKey.Home
+                or VirtualKey.End or VirtualKey.Tab or VirtualKey.Enter or VirtualKey.Space
+                or VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu)
+                return;
+            Bar.IsOpen = false;
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                return;
+            }
+        }
         // A dialog's keys pass through here too: typing in one is not a command.
         if (asking || InMenu(e)) return;
         var handled = true;
@@ -341,7 +355,8 @@ public sealed partial class MainWindow : Window
         }
         else if (Down(VirtualKey.Control))
         {
-            if (e.Key == VirtualKey.O) ChooseFile();
+            if (e.Key == VirtualKey.O && Down(VirtualKey.Shift)) ChooseFolder();
+            else if (e.Key == VirtualKey.O) ChooseFile();
             else if (e.Key == VirtualKey.E)
             {
                 if (InGrid && Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
@@ -413,7 +428,11 @@ public sealed partial class MainWindow : Window
         StopSlideshow();
         if (Native.OpenFolder(path, settings.Sort, settings.Descending, settings.MediaOnly) is not { } folder)
         {
-            ShowMessage($"Cannot open {Path.GetFileName(path)}.");
+            var name = Path.GetFileName(path.TrimEnd('\\'));
+            var why = Shell.Exists(path) ? "Windows would not let Periscope read it." : "It is not there any more.";
+            // What is on screen stays there.
+            if (CurrentFile != null) _ = Tell($"Cannot open {name}", why);
+            else ShowCard(null, "\uE7BA", $"Cannot open {name}", why, ("Open another…", ChooseFile));
             return;
         }
         files.Clear();
@@ -567,6 +586,7 @@ public sealed partial class MainWindow : Window
         Tiles.SelectedIndex = index;
         Tiles.ScrollIntoView(Tiles.SelectedItem);
         UpdateTitle();
+        Enable();
         // The cell only exists once the grid has been laid out.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             (Tiles.ContainerFromIndex(index) as Control)?.Focus(FocusState.Keyboard));
@@ -694,40 +714,123 @@ public sealed partial class MainWindow : Window
         XamlRoot = Root.XamlRoot,
     });
 
+    /// <summary>Every key, in groups; the first two groups are the left column.</summary>
+    private static readonly (string Title, (string What, string Keys)[] Keys)[] Shortcuts =
+    {
+        ("Looking around", new[]
+        {
+            ("Previous and next file", "← →"),
+            ("First and last file", "Home, End"),
+            ("All files as a grid", "G"),
+            ("Open a folder", "Enter"),
+            ("Folder above", "Alt+↑"),
+            ("Back and forward", "Alt+←, Alt+→"),
+            ("Open a file or a folder", "Ctrl+O, Ctrl+Shift+O"),
+            ("Go to a folder by its path", "Ctrl+L"),
+            ("Find by name, find next", "Ctrl+F, F3"),
+        }),
+        ("Video and sound", new[]
+        {
+            ("Play or pause", "Space"),
+            ("Skip 5 seconds", "Shift+← →"),
+            ("Mute, repeat", "M, L"),
+        }),
+        ("Viewing", new[]
+        {
+            ("Zoom", "+ −, mouse wheel"),
+            ("Fit the window, actual size", "0, 1"),
+            ("Rotate right and left", "R, Shift+R"),
+            ("Full screen", "F"),
+            ("Slideshow", "S"),
+            ("Turn pages", "Page Up, Page Down"),
+            ("Details, row of thumbnails", "I, T"),
+        }),
+        ("Files", new[]
+        {
+            ("Open in the default program", "Ctrl+Enter"),
+            ("Export to another format", "Ctrl+E"),
+            ("Cut, copy, paste", "Ctrl+X, C, V"),
+            ("Copy the path", "Ctrl+Shift+C"),
+            ("Rename, new folder", "F2, Ctrl+Shift+N"),
+            ("Recycle Bin, delete for good", "Del, Shift+Del"),
+            ("Undo, redo", "Ctrl+Z, Ctrl+Y"),
+            ("Properties", "Alt+Enter"),
+            ("List again, settings", "F5, Ctrl+,"),
+        }),
+    };
+
     private async void ShowShortcuts()
     {
-        const string text = """
-            ← →   Previous, next
-            Home, End   First, last
-            G   Grid of thumbnails
-            Enter, Alt+↑   Open folder, go up
-            Page Up, Page Down   Turn PDF pages
-            + −, mouse wheel   Zoom
-            0, 1   Fit window, actual size
-            R, Shift+R   Rotate
-            F   Full screen
-            S   Slideshow
-            T, I   Thumbnails, details
-            Space   Play or pause, or next picture
-            Shift+← →   Skip 5 seconds of video
-            M, L   Mute, repeat video
-            Ctrl+O   Open a file
-            Ctrl+Enter   Open in the default program
-            Ctrl+X, Ctrl+C, Ctrl+V   Cut, copy, paste
-            Ctrl+Z, Ctrl+Y   Undo, redo
-            F2, Ctrl+Shift+N   Rename, new folder
-            Delete, Shift+Delete   Recycle Bin, delete for good
-            Alt+←, Alt+→   Back, forward
-            Ctrl+L, Ctrl+F, F3   Go to folder, find, find next
-            Ctrl+Shift+C, Alt+Enter   Copy path, properties
-            F5, Ctrl+,   List again, settings
-            Ctrl+E   Export to another format
-            """;
-        await Ask(new ContentDialog
+        var columns = new Grid { ColumnSpacing = 40 };
+        for (var c = 0; c < 2; c++)
+        {
+            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(350) });
+            var column = new StackPanel { Spacing = 6 };
+            Grid.SetColumn(column, c);
+            columns.Children.Add(column);
+            foreach (var (title, keys) in Shortcuts.Skip(c * 2).Take(2))
+            {
+                column.Children.Add(new TextBlock
+                {
+                    Text = title,
+                    Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                    Margin = new Thickness(0, column.Children.Count > 0 ? 14 : 0, 0, 2),
+                });
+                foreach (var (what, key) in keys)
+                {
+                    var row = new Grid();
+                    row.Children.Add(new TextBlock { Text = what });
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = key,
+                        Opacity = 0.6,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                    });
+                    column.Children.Add(row);
+                }
+            }
+        }
+        var dialog = new ContentDialog
         {
             Title = "Keyboard shortcuts",
-            Content = new ScrollViewer { Content = new TextBlock { Text = text, LineHeight = 24 } },
+            Content = new ScrollViewer { Content = columns, Padding = new Thickness(0, 0, 16, 0) },
             CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Root.XamlRoot,
+        };
+        // Room for both columns.
+        dialog.Resources["ContentDialogMaxWidth"] = 900.0;
+        await Ask(dialog);
+    }
+
+    private async void ShowAbout()
+    {
+        var panel = new StackPanel { Spacing = 8, MinWidth = 320 };
+        panel.Children.Add(new Image
+        {
+            Source = Icon, Width = 96, Height = 96, HorizontalAlignment = HorizontalAlignment.Left,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Periscope", Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
+        });
+        panel.Children.Add(new TextBlock { Text = $"Version {Version}", Opacity = 0.6 });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "A fast viewer for every kind of file. Free software under the GNU GPL, version 3.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        panel.Children.Add(new HyperlinkButton
+        {
+            Content = "Website, help and source code",
+            NavigateUri = new Uri("https://github.com/douggreenak/Periscope"),
+            Padding = new Thickness(0),
+        });
+        await Ask(new ContentDialog
+        {
+            Content = panel,
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
             XamlRoot = Root.XamlRoot,
         });
     }
@@ -756,15 +859,92 @@ public sealed partial class MainWindow : Window
 
     private void ShowOnly(FrameworkElement element)
     {
-        foreach (var candidate in new FrameworkElement[] { Scroller, Player, Message, TextView, Card })
+        foreach (var candidate in new FrameworkElement[] { Scroller, Player, TextView, Card })
             candidate.Visibility = candidate == element ? Visibility.Visible : Visibility.Collapsed;
         SoundName.Visibility = Visibility.Collapsed;
+        Busy.IsActive = false;
+        Enable();
     }
 
-    private void ShowMessage(string text)
+    private static readonly BitmapImage Icon = new(new Uri(Path.Combine(AppContext.BaseDirectory, "Periscope.png")));
+
+    /// <summary>Buttons that would do nothing are greyed.</summary>
+    private void Enable()
     {
-        Message.Text = text;
-        ShowOnly(Message);
+        var some = CurrentFile != null;
+        foreach (var button in new Control[]
+            { PreviousButton, NextButton, GridButton, DefaultButton, ExportButton, DeleteButton, SlideshowButton })
+            button.IsEnabled = some;
+        RotateButton.IsEnabled = FitButton.IsEnabled = ActualButton.IsEnabled =
+            ZoomInButton.IsEnabled = ZoomOutButton.IsEnabled =
+            some && !InGrid && Scroller.Visibility == Visibility.Visible;
+        UpButton.IsEnabled = directory != null && Path.GetDirectoryName(directory) != null;
+        FindButton.IsEnabled = some;
+    }
+
+    /// <summary>
+    /// Shows a page in place of a picture: an image or else a glyph, words, and
+    /// buttons for what can be done, the likeliest first.
+    /// </summary>
+    private void ShowCard(ImageSource? image, string glyph, string title, string text = "",
+        params (string Label, Action Act)[] choices)
+    {
+        CardImage.Source = image;
+        CardImage.Visibility = image != null ? Visibility.Visible : Visibility.Collapsed;
+        CardIcon.Glyph = glyph;
+        CardIcon.Visibility = image == null ? Visibility.Visible : Visibility.Collapsed;
+        CardName.Text = title;
+        CardText.Text = text;
+        CardText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CardProgress.Visibility = Visibility.Collapsed;
+        CardButtons.Children.Clear();
+        foreach (var (label, act) in choices)
+        {
+            // The keys belong to the window.
+            var button = new Button { Content = label, IsTabStop = false };
+            if (CardButtons.Children.Count == 0)
+                button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+            button.Click += (_, _) => act();
+            CardButtons.Children.Add(button);
+        }
+        CardButtons.Visibility = choices.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowOnly(Card);
+        // Neither text just left nor a button may keep the keyboard.
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private void ShowWelcome() => ShowCard(Icon, "", "Open anything",
+        "Photos, videos, documents, 3D models and almost any other file.\nChoose one, or drop it here. " +
+        "The arrow keys then go through everything in its folder.",
+        ("Open file…", ChooseFile), ("Open folder…", ChooseFolder));
+
+    private void ShowEmpty()
+    {
+        if (settings.MediaOnly)
+            ShowCard(null, "\uE91B", "No photos or videos here", "Other files in this folder are not listed.",
+                ("Show all files", () =>
+                {
+                    MediaOnlyButton.IsChecked = settings.MediaOnly = false;
+                    Refresh();
+                }),
+                ("Folder above", GoUp));
+        else
+            ShowCard(null, "\uE8B7", "Empty folder", "", ("Folder above", GoUp), ("Open folder…", ChooseFolder));
+    }
+
+    private void ShowTrouble(string why) =>
+        ShowCard(null, "\uE7BA", "Cannot show this file", why, ("Open in default program", OpenDefault));
+
+    /// <summary>Says that the window is busy, if this file is still not shown in a while.</summary>
+    private async void WaitFor(int wanted)
+    {
+        await Task.Delay(400);
+        if (wanted != generation || shown == wanted || InGrid) return;
+        // Not the picture before, which may look like this one.
+        picture = null;
+        Photo.Source = null;
+        ShowOnly(Scroller);
+        Busy.IsActive = true;
     }
 
     /// <summary>
@@ -785,12 +965,15 @@ public sealed partial class MainWindow : Window
 
         if (CurrentFile is not { } file)
         {
-            Title = TitleText.Text = "Periscope";
+            TitleText.Text = directory == null ? "Periscope" : Path.GetFileName(directory);
+            Title = "Periscope";
             CountText.Text = "";
             DetailRows.Children.Clear();
-            ShowMessage("This folder is empty.");
+            ApplyLayout();
+            ShowEmpty();
             return;
         }
+        if (Details.Visibility != Visibility.Visible && settings.Details) ApplyLayout();
         UpdateTitle();
         ReadAhead();
         Strip.SelectedIndex = index;
@@ -808,19 +991,20 @@ public sealed partial class MainWindow : Window
             if (kind == Kind.Video) ShowOnly(Scroller);
             else
             {
-                CardIcon.Glyph = Glyph(kind);
-                CardName.Text = Path.GetFileName(file);
-                EnterButton.Visibility = kind == Kind.Folder ? Visibility.Visible : Visibility.Collapsed;
-                ShowOnly(Card);
-                // The text just left must not keep the keyboard.
-                Root.Focus(FocusState.Programmatic);
+                var name = Path.GetFileName(file);
+                var icon = icons.GetValueOrDefault(IconKey(file, kind));
+                if (kind == Kind.Folder) ShowCard(icon, Glyph(kind), name, "", ("Open folder", EnterFolder));
+                else ShowCard(icon, Glyph(kind), name);
             }
             shown = wanted;
         }
         else if (loader.QuickReady(file) is { } ready)
             ShowQuick(ready.Picture, ready.Complete, wanted);
         else
+        {
+            WaitFor(wanted);
             MakeQuick(file, wanted);
+        }
 
         // Starting videos and full decodes would only be thrown away while the
         // key is still down.
@@ -908,20 +1092,82 @@ public sealed partial class MainWindow : Window
     private Task StopPlaying()
     {
         playing = -1;
+        converting?.Cancel();
+        converting = null;
         return SetSource(null, () => true);
     }
 
-    private async void Play(string file, int wanted)
+    /// <summary>Set while a copy of a video that can be played is being made.</summary>
+    private CancellationTokenSource? converting;
+    /// <summary>What the player holds is such a copy.</summary>
+    private bool isCopy;
+
+    /// <summary>Offers to convert what Windows cannot play, or does it if it can be done now.</summary>
+    private void ShowUnplayable()
+    {
+        var failed = isCopy;
+        StopPlaying();
+        if (failed || CurrentFile is not { } file || Native.PlayableDownload() is not { } download)
+            ShowTrouble("Windows cannot play this format.");
+        else if (download == 0) ConvertToPlay();
+        else
+            ShowCard(icons.GetValueOrDefault(IconKey(file, Native.KindOf(file))), "\uE714",
+                "Windows cannot play this by itself",
+                $"Periscope can, with a converter that it downloads once ({(download + 999_999) / 1_000_000} MB).",
+                ("Download and play", ConvertToPlay), ("Open in default program", OpenDefault));
+    }
+
+    /// <summary>Makes a copy of the video or sound that Windows can play, then plays it.</summary>
+    private async void ConvertToPlay()
+    {
+        if (CurrentFile is not { } file) return;
+        var wanted = generation;
+        ShowCard(icons.GetValueOrDefault(IconKey(file, Native.KindOf(file))), "\uE714", "Getting this ready to play",
+            "Windows cannot play it as it is, so Periscope is making a copy that it can. " +
+            "The file itself stays as it was.", ("Open in default program", OpenDefault));
+        CardProgress.Value = 0;
+        CardProgress.Visibility = Visibility.Visible;
+        var stop = converting = new CancellationTokenSource();
+        var told = 0;
+        var (status, text) = await Task.Run(() => Native.Playable(file, part =>
+        {
+            var now = (int)(part * 100);
+            if (now != told)
+            {
+                told = now;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (converting == stop) CardProgress.Value = now;
+                });
+            }
+            return !stop.IsCancellationRequested;
+        }));
+        if (converting != stop || wanted != generation || InGrid) return;
+        converting = null;
+        if (status == 0) Play(text, wanted, copy: true);
+        else ShowTrouble(text);
+    }
+
+    /// <summary>Plays the current file, or a copy of it that Windows can play.</summary>
+    private async void Play(string file, int wanted, bool copy = false)
     {
         playing = wanted;
+        isCopy = copy;
         await SetSource(file, () => wanted == generation);
         // Until then the controls would tell of the file before.
         await Task.WhenAny(opened.Task, Task.Delay(1000));
         // Left, or already found to be unplayable.
         if (playing != wanted || wanted != generation || InGrid) return;
+        var kind = CurrentFile is { } current ? Native.KindOf(current) : Kind.Other;
+        // Without this the window would only stay black.
+        if (kind == Kind.Video && !copy && opened.Task.IsCompleted && player.PlaybackSession.NaturalVideoWidth == 0)
+        {
+            ShowUnplayable();
+            return;
+        }
         ShowOnly(Player);
-        if (Native.KindOf(file) != Kind.Audio) return;
-        SoundName.Text = Path.GetFileName(file);
+        if (kind != Kind.Audio) return;
+        SoundName.Text = Path.GetFileName(CurrentFile);
         SoundName.Visibility = Visibility.Visible;
     }
 
@@ -1078,7 +1324,7 @@ public sealed partial class MainWindow : Window
             if (wanted != generation) return;
             shown = wanted;
             picture = null;
-            ShowMessage(e is InvalidDataException ? e.Message : "This file could not be shown.");
+            ShowTrouble(e is InvalidDataException ? e.Message : "Something went wrong while reading it.");
         }
     }
 
@@ -1151,8 +1397,14 @@ public sealed partial class MainWindow : Window
         }
         if (kind is not (Kind.Image or Kind.Video))
         {
-            Put(null);
+            var icon = icons.GetValueOrDefault(IconKey(file, kind));
+            Put(icon);
+            if (icon == null && await FileIcon(file, kind) is { } made && Equals(image.Tag, file)) Put(made);
             return;
+        }
+        void NameIt()
+        {
+            if (Equals(image.Tag, file)) ((Grid)image.Parent).Children[2].Visibility = Visibility.Visible;
         }
         var stamp = Stamp(file);
         if (thumbnails.TryGetValue(file, out var known))
@@ -1177,8 +1429,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 // Explorer's thumbnails cover videos and formats the core lacks.
-                var storage = await StorageFile.GetFileFromPathAsync(file);
-                using var stream = await storage.GetThumbnailAsync(ThumbnailMode.SingleItem, 192);
+                using var stream = await ShellPicture(file, kind, ThumbnailMode.SingleItem, 192).ConfigureAwait(Later);
                 // An app's icon says less than the placeholder does.
                 if (stream != null && stream.Type != ThumbnailType.Icon)
                 {
@@ -1194,7 +1445,11 @@ public sealed partial class MainWindow : Window
                     source = target;
                 }
             }
-            if (source == null) return;
+            if (source == null)
+            {
+                NameIt();
+                return;
+            }
             if (thumbnails.Count > 600) thumbnails.Clear();
             thumbnails[file] = (source, stamp);
             if (Equals(image.Tag, file)) Put(source);
@@ -1202,8 +1457,53 @@ public sealed partial class MainWindow : Window
         catch (Exception)
         {
             // A file that cannot be thumbnailed keeps the placeholder icon.
+            NameIt();
         }
         finally { thumbnailSlots.Release(); }
+    }
+
+    /// <summary>Explorer's icons, one for each type of file.</summary>
+    private readonly Dictionary<string, ImageSource> icons = new();
+
+    private static string IconKey(string file, Kind kind) =>
+        kind == Kind.Folder ? "folder" : Path.GetExtension(file).ToLowerInvariant();
+
+    /// <summary>Back on this thread, but never at once: the lists ask while they are being laid out.</summary>
+    private const ConfigureAwaitOptions Later =
+        ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding;
+
+    /// <summary>
+    /// What Explorer shows for a file. Asking may let window messages in, and
+    /// WinUI ends the program if one comes during layout, so another thread asks.
+    /// </summary>
+    private static Task<StorageItemThumbnail?> ShellPicture(string file, Kind kind, ThumbnailMode mode, uint size) =>
+        Task.Run(async () =>
+        {
+            IStorageItemProperties item = kind == Kind.Folder
+                ? await StorageFolder.GetFolderFromPathAsync(file)
+                : await StorageFile.GetFileFromPathAsync(file);
+            return (StorageItemThumbnail?)await item.GetThumbnailAsync(mode, size);
+        });
+
+    private async Task<ImageSource?> FileIcon(string file, Kind kind)
+    {
+        // Windows may say that an icon is not ready yet.
+        for (var tries = 0; tries < 4; tries++)
+        {
+            try
+            {
+                using var stream = await ShellPicture(file, kind, ThumbnailMode.ListView, 96).ConfigureAwait(Later);
+                if (stream == null) return null;
+                var made = new BitmapImage();
+                await made.SetSourceAsync(stream);
+                icons[IconKey(file, kind)] = made;
+                return made;
+            }
+            catch (System.Runtime.InteropServices.COMException) { await Task.Delay(200); }
+            // The glyph stays.
+            catch (Exception) { return null; }
+        }
+        return null;
     }
 
     private void ToggleStrip()
@@ -1223,7 +1523,18 @@ public sealed partial class MainWindow : Window
     {
         if (Details.Visibility != Visibility.Visible || CurrentFile is not { } file) return;
         var wanted = generation;
-        var rows = await Task.Run(() => Native.Info(file));
+        var rows = await Task.Run(() =>
+        {
+            var known = Native.Info(file);
+            var more = new List<(string, string)>();
+            if (Shell.TypeName(file) is { Length: > 0 } type) more.Add(("Kind", type));
+            var changed = File.GetLastWriteTime(file);
+            // The year 1601 stands for not known.
+            if (changed.Year > 1601) more.Add(("Changed", changed.ToString("g")));
+            if (Path.GetDirectoryName(file) is { } folder) more.Add(("Folder", folder));
+            known.InsertRange(Math.Min(1, known.Count), more);
+            return known;
+        });
         if (wanted != generation) return;
         DetailRows.Children.Clear();
         foreach (var (label, value) in rows)
@@ -1364,5 +1675,13 @@ public sealed partial class MainWindow : Window
         picker.FileTypeFilter.Add("*");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, Handle);
         if (await picker.PickSingleFileAsync() is { } file) Open(file.Path);
+    }
+
+    private async void ChooseFolder()
+    {
+        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, Handle);
+        if (await picker.PickSingleFolderAsync() is { } folder) Open(folder.Path);
     }
 }

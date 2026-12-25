@@ -46,7 +46,6 @@ public sealed partial class MainWindow
         Switch("Look for updates once a day", settings.AutoUpdate, on =>
         {
             settings.AutoUpdate = on;
-            AutoUpdateButton.IsChecked = on;
         });
 
         panel.Children.Add(Heading("Default app"));

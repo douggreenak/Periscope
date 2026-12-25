@@ -67,6 +67,9 @@ internal static unsafe class Native
 
     [DllImport(Dll)] private static extern IntPtr ps_export_targets([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern IntPtr ps_export(IntPtr loader, [MarshalAs(Utf8)] string path, [MarshalAs(Utf8)] string id, [MarshalAs(Utf8)] string folder, Progress progress, IntPtr context, out int status);
+    [DllImport(Dll)] private static extern IntPtr ps_playable([MarshalAs(Utf8)] string path, Progress progress, IntPtr context, out int status);
+    [DllImport(Dll)] private static extern long ps_playable_download();
+    [DllImport(Dll)] private static extern IntPtr ps_explain([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern nuint ps_exporting(IntPtr loader);
     [DllImport(Dll)] public static extern void ps_export_stop(IntPtr loader);
 
@@ -90,6 +93,24 @@ internal static unsafe class Native
                 targets.Add(new ExportTarget(parts[0], parts[1], download));
         }
         return targets;
+    }
+
+    /// <summary>Why a file that failed to load is not shown.</summary>
+    public static string Explain(string path) => Take(ps_explain(path));
+
+    /// <summary>Bytes to download before Playable can work, or null if it never can.</summary>
+    public static long? PlayableDownload() => ps_playable_download() is >= 0 and var size ? size : null;
+
+    /// <summary>
+    /// Makes a copy, kept in the cache, of a video or sound that Windows cannot
+    /// play. Status and progress as for an export.
+    /// </summary>
+    public static (int Status, string Text) Playable(string path, Func<double, bool> progress)
+    {
+        Progress report = (_, done, total) => progress((double)done / Math.Max(total, 1)) ? 1 : 0;
+        var text = Take(ps_playable(path, report, IntPtr.Zero, out var status));
+        GC.KeepAlive(report);
+        return (status, text);
     }
 
     internal static string Take(IntPtr text)
@@ -186,7 +207,7 @@ public sealed class Loader
         var (picture, status) = await Task.Run(() => FromCore(path));
         if (picture != null) return picture;
         if (status == 1) return await FromWindows(path);
-        throw new InvalidDataException("This file could not be read.");
+        throw new InvalidDataException(Native.Explain(path));
     }
 
     /// <summary>
@@ -314,9 +335,13 @@ public sealed class Loader
         }
         catch (Exception e)
         {
+            var ours = Path.GetExtension(path).ToLowerInvariant() is not
+                (".heic" or ".heif" or ".hif" or ".avif" or ".jxl");
             throw new InvalidDataException(
-                "Windows has no decoder for this file. HEIC, AVIF and JPEG XL need the " +
-                "matching extension from the Microsoft Store.", e);
+                ours || new FileInfo(path) is not { Exists: true, Length: > 0 }
+                    ? Native.Explain(path)
+                    : "Windows needs an extension from the Microsoft Store for this kind of picture. " +
+                      "Look there for HEIF, AV1 or JPEG XL.", e);
         }
     }
 }

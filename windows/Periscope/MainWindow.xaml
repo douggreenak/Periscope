@@ -13,6 +13,7 @@
 
         <Grid x:Name="TitleBar" Height="32" Padding="12,0,0,0">
             <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <Image x:Name="TitleIcon" Width="16" Height="16" />
                 <TextBlock x:Name="TitleText" Text="Periscope" Style="{StaticResource CaptionTextBlockStyle}" />
                 <TextBlock x:Name="CountText" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -21,47 +22,89 @@
 
         <CommandBar x:Name="Bar" Grid.Row="1" DefaultLabelPosition="Collapsed" IsTabStop="False"
                     HorizontalAlignment="Stretch">
-            <AppBarButton x:Name="OpenButton" Icon="OpenFile" Label="Open (Ctrl+O)" ToolTipService.ToolTip="Open (Ctrl+O)" />
-            <AppBarButton x:Name="PreviousButton" Icon="Back" Label="Previous" ToolTipService.ToolTip="Previous (Left)" />
-            <AppBarButton x:Name="NextButton" Icon="Forward" Label="Next" ToolTipService.ToolTip="Next (Right)" />
-            <AppBarButton x:Name="UpButton" Label="Folder above" ToolTipService.ToolTip="Folder above (Alt+Up)">
+            <CommandBar.Content>
+                <StackPanel Orientation="Horizontal">
+                    <AppBarButton x:Name="OpenButton" Label="Open" ToolTipService.ToolTip="Open a file (Ctrl+O)" Width="44" LabelPosition="Collapsed" IsTabStop="False">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE8E5;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton x:Name="PreviousButton" Label="Previous" ToolTipService.ToolTip="Previous (Left)" Width="44" LabelPosition="Collapsed" IsTabStop="False">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE76B;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton x:Name="NextButton" Label="Next" ToolTipService.ToolTip="Next (Right)" Width="44" LabelPosition="Collapsed" IsTabStop="False">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE76C;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton x:Name="UpButton" Label="Folder above" ToolTipService.ToolTip="Folder above (Alt+Up)" Width="44" LabelPosition="Collapsed" IsTabStop="False">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xE74A;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                    <AppBarButton x:Name="GridButton" Label="Grid" ToolTipService.ToolTip="All files as a grid (G)" Width="44" LabelPosition="Collapsed" IsTabStop="False">
+                        <AppBarButton.Icon>
+                            <FontIcon Glyph="&#xF0E2;" />
+                        </AppBarButton.Icon>
+                    </AppBarButton>
+                </StackPanel>
+            </CommandBar.Content>
+            <AppBarButton x:Name="RotateButton" Width="44" Label="Rotate" ToolTipService.ToolTip="Rotate (R)">
                 <AppBarButton.Icon>
-                    <FontIcon Glyph="&#xE74A;" />
+                    <FontIcon Glyph="&#xE7AD;" />
                 </AppBarButton.Icon>
             </AppBarButton>
-            <AppBarButton x:Name="GridButton" Label="Grid" ToolTipService.ToolTip="Grid (G)">
-                <AppBarButton.Icon>
-                    <FontIcon Glyph="&#xF0E2;" />
-                </AppBarButton.Icon>
-            </AppBarButton>
-            <AppBarSeparator />
-            <AppBarButton x:Name="RotateButton" Icon="Rotate" Label="Rotate" ToolTipService.ToolTip="Rotate (R)" />
-            <AppBarButton x:Name="DefaultButton" Label="Open in default program" ToolTipService.ToolTip="Open in default program (Ctrl+Enter)">
+            <AppBarButton x:Name="DefaultButton" Width="44" Label="Open in default program" ToolTipService.ToolTip="Open in default program (Ctrl+Enter)">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xE8A7;" />
                 </AppBarButton.Icon>
             </AppBarButton>
-            <AppBarButton x:Name="ExportButton" Label="Export (Ctrl+E)" ToolTipService.ToolTip="Export (Ctrl+E)">
+            <AppBarButton x:Name="ExportButton" Width="44" Label="Export" ToolTipService.ToolTip="Export to another format (Ctrl+E)">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xEDE1;" />
                 </AppBarButton.Icon>
             </AppBarButton>
-            <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Delete" ToolTipService.ToolTip="Move to Recycle Bin (Del)" />
-            <AppBarButton x:Name="FullButton" Label="Full screen" ToolTipService.ToolTip="Full screen (F)">
+            <AppBarButton x:Name="DeleteButton" Width="44" Label="Delete" ToolTipService.ToolTip="Move to Recycle Bin (Del)">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE74D;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
+            <AppBarButton x:Name="FullButton" Width="44" Label="Full screen" ToolTipService.ToolTip="Full screen (F)">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xE740;" />
                 </AppBarButton.Icon>
             </AppBarButton>
             <CommandBar.SecondaryCommands>
-                <AppBarButton x:Name="StripButton" Label="Thumbnails (T)" />
-                <AppBarButton x:Name="DetailsButton" Label="Details (I)" />
-                <AppBarButton x:Name="FitButton" Label="Fit to window" />
-                <AppBarButton x:Name="ActualButton" Label="Actual size" />
-                <AppBarButton x:Name="FullScreenButton" Label="Full screen (F)" />
-                <AppBarButton x:Name="SlideshowButton" Label="Slideshow (S)" />
-                <AppBarToggleButton x:Name="MediaOnlyButton" Label="Photos and videos only" />
-                <AppBarToggleButton x:Name="HiddenButton" Label="Hidden files" />
-                <AppBarButton Label="Sort by">
+                <AppBarButton x:Name="OpenFileButton" Label="Open file…" KeyboardAcceleratorTextOverride="Ctrl+O" />
+                <AppBarButton x:Name="OpenFolderButton" Label="Open folder…" KeyboardAcceleratorTextOverride="Ctrl+Shift+O" />
+                <AppBarSeparator />
+                <AppBarButton x:Name="SlideshowButton" Label="Slideshow" KeyboardAcceleratorTextOverride="S" />
+                <AppBarButton Label="Zoom" KeyboardAcceleratorTextOverride="›">
+                    <AppBarButton.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem x:Name="FitButton" Text="Fit to window" KeyboardAcceleratorTextOverride="0" />
+                            <MenuFlyoutItem x:Name="ActualButton" Text="Actual size" KeyboardAcceleratorTextOverride="1" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="ZoomInButton" Text="Zoom in" KeyboardAcceleratorTextOverride="+" />
+                            <MenuFlyoutItem x:Name="ZoomOutButton" Text="Zoom out" KeyboardAcceleratorTextOverride="−" />
+                        </MenuFlyout>
+                    </AppBarButton.Flyout>
+                </AppBarButton>
+                <AppBarSeparator />
+                <AppBarButton Label="Show" KeyboardAcceleratorTextOverride="›">
+                    <AppBarButton.Flyout>
+                        <MenuFlyout>
+                            <ToggleMenuFlyoutItem x:Name="StripButton" Text="Row of thumbnails" KeyboardAcceleratorTextOverride="T" />
+                            <ToggleMenuFlyoutItem x:Name="DetailsButton" Text="Details" KeyboardAcceleratorTextOverride="I" />
+                            <MenuFlyoutSeparator />
+                            <ToggleMenuFlyoutItem x:Name="MediaOnlyButton" Text="Photos and videos only" />
+                            <ToggleMenuFlyoutItem x:Name="HiddenButton" Text="Hidden files" />
+                        </MenuFlyout>
+                    </AppBarButton.Flyout>
+                </AppBarButton>
+                <AppBarButton Label="Sort by" KeyboardAcceleratorTextOverride="›">
                     <AppBarButton.Flyout>
                         <MenuFlyout>
                             <RadioMenuFlyoutItem x:Name="SortName" Text="Name" GroupName="sort" />
@@ -73,19 +116,13 @@
                     </AppBarButton.Flyout>
                 </AppBarButton>
                 <AppBarSeparator />
-                <AppBarButton x:Name="CopyButton" Label="Copy file (Ctrl+C)" />
-                <AppBarButton x:Name="RenameButton" Label="Rename… (F2)" />
-                <AppBarButton x:Name="OpenWithButton" Label="Open with…" />
-                <AppBarButton x:Name="ShowButton" Label="Show in Explorer" />
-                <AppBarButton x:Name="PasteButton" Label="Paste (Ctrl+V)" />
-                <AppBarButton x:Name="NewFolderButton" Label="New folder… (Ctrl+Shift+N)" />
-                <AppBarButton x:Name="GoToButton" Label="Go to folder… (Ctrl+L)" />
-                <AppBarButton x:Name="FindButton" Label="Find… (Ctrl+F)" />
+                <AppBarButton x:Name="GoToButton" Label="Go to folder…" KeyboardAcceleratorTextOverride="Ctrl+L" />
+                <AppBarButton x:Name="FindButton" Label="Find…" KeyboardAcceleratorTextOverride="Ctrl+F" />
                 <AppBarSeparator />
-                <AppBarButton x:Name="SettingsButton" Label="Settings (Ctrl+,)" />
                 <AppBarButton x:Name="UpdateButton" Label="Check for updates…" />
-                <AppBarToggleButton x:Name="AutoUpdateButton" Label="Check automatically" />
-                <AppBarButton x:Name="HelpButton" Label="Keyboard shortcuts (F1)" />
+                <AppBarButton x:Name="SettingsButton" Label="Settings" KeyboardAcceleratorTextOverride="Ctrl+," />
+                <AppBarButton x:Name="HelpButton" Label="Keyboard shortcuts" KeyboardAcceleratorTextOverride="F1" />
+                <AppBarButton x:Name="AboutButton" Label="About Periscope" />
             </CommandBar.SecondaryCommands>
         </CommandBar>
 
@@ -105,7 +142,7 @@
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate>
-                    <Grid Width="96" Height="72">
+                    <Grid Width="96" Height="72" RowSpacing="2">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
@@ -120,9 +157,15 @@
 
         <GridView x:Name="Tiles" Grid.Row="2" Grid.RowSpan="2" Visibility="Collapsed" SelectionMode="Extended"
                   Padding="8">
+            <GridView.ItemContainerStyle>
+                <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+                    <Setter Property="Margin" Value="4" />
+                    <Setter Property="Padding" Value="8" />
+                </Style>
+            </GridView.ItemContainerStyle>
             <GridView.ItemTemplate>
                 <DataTemplate>
-                    <Grid Width="176" Height="136">
+                    <Grid Width="168" Height="144" RowSpacing="6" Padding="8">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
@@ -137,7 +180,7 @@
 
         <ScrollViewer x:Name="Details" Grid.Row="2" HorizontalAlignment="Right" Width="260"
                       Visibility="Collapsed" IsTabStop="False">
-            <StackPanel x:Name="DetailRows" Padding="14" />
+            <StackPanel x:Name="DetailRows" Padding="16,8,16,16" />
         </ScrollViewer>
 
         <Grid x:Name="Stage" Grid.Row="2">
@@ -156,16 +199,21 @@
                      IsSpellCheckEnabled="False" FontFamily="Consolas" FontSize="13" BorderThickness="0"
                      Padding="14,10" Visibility="Collapsed"
                      ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
-            <StackPanel x:Name="Card" Spacing="16" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Visibility="Collapsed">
+            <!-- What stands in for a picture: a file's icon and name, a welcome, or
+                 what is wrong, with what can be done about it. -->
+            <StackPanel x:Name="Card" Spacing="12" MaxWidth="560" Margin="32" HorizontalAlignment="Center"
+                        VerticalAlignment="Center" Visibility="Collapsed">
                 <FontIcon x:Name="CardIcon" FontSize="72" Opacity="0.6" />
+                <Image x:Name="CardImage" Width="96" Height="96" Stretch="Uniform" />
                 <TextBlock x:Name="CardName" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap"
-                           TextAlignment="Center" Margin="32,0" />
-                <Button x:Name="EnterButton" Content="Open" HorizontalAlignment="Center" IsTabStop="False" />
+                           TextAlignment="Center" />
+                <TextBlock x:Name="CardText" TextWrapping="Wrap" TextAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <ProgressBar x:Name="CardProgress" Width="280" Margin="0,8,0,0" />
+                <StackPanel x:Name="CardButtons" Orientation="Horizontal" Spacing="8" Margin="0,8,0,0"
+                            HorizontalAlignment="Center" />
             </StackPanel>
-            <TextBlock x:Name="Message" TextWrapping="Wrap" TextAlignment="Center" Margin="32"
-                       HorizontalAlignment="Center" VerticalAlignment="Center"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <ProgressRing x:Name="Busy" Width="40" Height="40" IsActive="False" IsHitTestVisible="False" />
             <StackPanel x:Name="PagerBar" Orientation="Horizontal" Spacing="12" Padding="10,6" CornerRadius="8"
                         HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,20"
                         Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Visibility="Collapsed">

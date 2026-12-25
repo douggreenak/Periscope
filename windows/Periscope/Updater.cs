@@ -25,8 +25,6 @@ public sealed partial class MainWindow
     private void WireUpdates()
     {
         UpdateButton.Click += (_, _) => CheckForUpdates(asked: true);
-        AutoUpdateButton.IsChecked = settings.AutoUpdate;
-        AutoUpdateButton.Click += (_, _) => settings.AutoUpdate = AutoUpdateButton.IsChecked == true;
     }
 
     /// <summary>The daily check, a moment after start so it cannot slow the first picture.</summary>
