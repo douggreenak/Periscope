@@ -12,8 +12,8 @@ pub const GROUPS: &[Group] = &[
         &[
             "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "jxl", "tif", "tiff",
             "bmp", "svg", "ico", "icns", "psd", "psb", "jp2", "jxr", "tga", "dds", "exr", "hdr",
-            "qoi", "ppm", "pcx", "xcf", "kra", "ora", "sai", "sai2", "wmf", "emf", "eps", "pict",
-            "fits", "dcm", "dpx",
+            "qoi", "bpg", "ppm", "pcx", "xcf", "kra", "ora", "sai", "sai2", "wmf", "emf", "eps",
+            "pict", "fits", "dcm", "dpx",
         ],
     ),
     (
@@ -21,7 +21,7 @@ pub const GROUPS: &[Group] = &[
         &[
             "cr2", "cr3", "crw", "nef", "nrw", "arw", "sr2", "srf", "dng", "raf", "orf", "rw2",
             "rwl", "pef", "srw", "x3f", "3fr", "fff", "iiq", "erf", "kdc", "dcr", "mef", "mos",
-            "mrw", "gpr",
+            "mrw", "gpr", "ari",
         ],
     ),
     (

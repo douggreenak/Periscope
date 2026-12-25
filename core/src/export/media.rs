@@ -689,6 +689,35 @@ pub(crate) fn frame(path: &Path, max: u32) -> Option<Vec<u8>> {
     })
 }
 
+pub(crate) fn has_tool() -> bool {
+    tool().is_some()
+}
+
+/// The bare pixels of the first `most` pictures of an HEVC stream.
+pub(crate) fn unpack(stream: Vec<u8>, pixels: &str, most: usize) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut run = Command::new(tool()?);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000);
+    let mut child = run
+        .args(["-v", "quiet", "-f", "hevc", "-i", "pipe:0"])
+        .args(["-frames:v", &most.to_string(), "-fps_mode", "passthrough"])
+        .args(["-pix_fmt", pixels, "-f", "rawvideo", "pipe:1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut to = child.stdin.take()?;
+    // Written from the side, as it answers before it has read everything.
+    let fed = std::thread::spawn(move || {
+        let _ = to.write_all(&stream);
+    });
+    let out = child.wait_with_output().ok()?;
+    let _ = fed.join();
+    Some(out.stdout).filter(|d| !d.is_empty())
+}
+
 /// A copy of a video or sound that every system can play, for one that this
 /// system cannot. Kept for a few days in the cache. Blocks.
 pub(crate) fn playable(path: &Path, progress: Progress) -> Result<PathBuf, String> {

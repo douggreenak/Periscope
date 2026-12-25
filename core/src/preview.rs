@@ -18,7 +18,7 @@ const MAX_SCAN_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const RAW_EXTENSIONS: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f", "gpr",
-    "fff",
+    "fff", "ari",
 ];
 
 pub(crate) fn is_raw(path: &Path) -> bool {

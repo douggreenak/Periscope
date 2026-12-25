@@ -41,12 +41,12 @@ pub enum MediaKind {
 const PHOTO_EXTENSIONS: &[&str] = &[
     // decoded by the core
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "bmp", "dib", "ico", "webp", "tif", "tiff",
-    "tga", "dds", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "ff", "svg", "svgz",
-    // handed to the operating system's decoders
+    "tga", "dds", "qoi", "bpg", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "ff", "svg",
+    "svgz", // handed to the operating system's decoders
     "heic", "heif", "hif", "avif", "jxl", "jp2", "psd", "psb", "sai", "sai2", // camera RAW
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f", "gpr",
-    "fff",
+    "fff", "ari",
 ];
 
 /// Drawn by the core, but not photographs.

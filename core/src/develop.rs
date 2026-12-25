@@ -28,7 +28,10 @@ pub(crate) fn develop(path: &Path, data: &[u8], rough: bool) -> Option<DynamicIm
         if header.width.checked_mul(header.height)? > MAX_PIXELS || header.cpp > 4 {
             return None;
         }
-        let raw = rawler::decode_file(path).ok()?;
+        let mut raw = rawler::decode_file(path).ok()?;
+        if data.starts_with(b"ARRI") {
+            straighten(&mut raw, data);
+        }
         let orientation = raw.orientation;
         // Noise reduction and sharpening double the time, for little on screen.
         let develop = RawDevelop::default()
@@ -62,6 +65,36 @@ pub(crate) fn develop(path: &Path, data: &[u8], rough: bool) -> Option<DynamicIm
     })
     .ok()
     .flatten()
+}
+
+/// ARRI's cameras write brightness in twelve bits, finer for the dark parts: from
+/// 1024 on, each 512 steps cover twice as much as those before.
+fn straighten(raw: &mut rawler::RawImage, data: &[u8]) {
+    const BLACK: u32 = 256;
+    let rawler::RawImageData::Integer(pixels) = &mut raw.data else {
+        return;
+    };
+    for v in pixels {
+        let t = u32::from(*v).min(4095);
+        let plain = if t < 1024 {
+            t
+        } else {
+            (1024 + 2 * (t % 512) + 1) << (t / 512 - 2)
+        };
+        *v = plain.saturating_sub(BLACK) as u16;
+    }
+    // Middle grey lies lower the more sensitive the camera was set, and the
+    // sensor sees far brighter than a screen shows: the rest goes white.
+    let set = data
+        .get(0x74..0x78)
+        .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    let set = if (50..=12800).contains(&set) {
+        set
+    } else {
+        800
+    };
+    let white = 0.01 * 65535.0 * 400.0 / set as f32 / 0.18;
+    raw.whitelevel.0 = vec![white as u32; raw.whitelevel.0.len()];
 }
 
 fn turn(picture: &mut DynamicImage, orientation: Orientation) {
@@ -154,6 +187,18 @@ fn blocks_are_sane(data: &[u8]) -> bool {
 /// Whether `data` is a TIFF-like file and no picture in it claims to be larger
 /// than a camera could make.
 fn sizes_are_sane(data: &[u8]) -> bool {
+    // ARRI's cameras write a plain size and 12 bits for each pixel.
+    if data.starts_with(b"ARRI") {
+        let number = |at: usize| {
+            let part: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(part) as usize)
+        };
+        let fits = || {
+            let pixels = number(20)?.checked_mul(number(24)?)?;
+            Some(pixels / 2 * 3 + number(8)? <= data.len() + 4)
+        };
+        return fits() == Some(true);
+    }
     // Early Canon and Minolta. The library allocates nothing for these before
     // the check of the header.
     if crate::preview::is_ciff(data) {

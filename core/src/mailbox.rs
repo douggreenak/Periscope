@@ -24,9 +24,11 @@ struct Mailbox {
     file: RefCell<File>,
     /// Since Outlook 2003, with numbers twice as long.
     wide: bool,
+    /// Since Outlook 2013, for accounts on a server: larger and packed pieces.
+    packed: bool,
     swapped: bool,
-    /// Where each block is, and its size.
-    blocks: HashMap<u64, (u64, usize)>,
+    /// Where each block is, its size, and its size once unpacked.
+    blocks: HashMap<u64, (u64, usize, usize)>,
 }
 
 /// One folder, message or other thing: its data, more data, and its parent.
@@ -46,13 +48,6 @@ pub(crate) fn read(path: &Path) -> Option<String> {
         return None;
     }
     let version = d.le16(10)?;
-    if version >= 36 {
-        return Some(
-            "Outlook mailbox\n\nIt is of the kind that Outlook 2013 and later keep for accounts \
-             on a server, which Periscope cannot read."
-                .into(),
-        );
-    }
     let wide = version >= 23;
     let kind = d.u8(if wide { 513 } else { 461 })?;
     if kind > 1 {
@@ -61,6 +56,7 @@ pub(crate) fn read(path: &Path) -> Option<String> {
     let mut mail = Mailbox {
         file: RefCell::new(file),
         wide,
+        packed: version >= 36,
         swapped: kind == 1,
         blocks: HashMap::new(),
     };
@@ -79,7 +75,9 @@ pub(crate) fn read(path: &Path) -> Option<String> {
         } else {
             (b.le32(0)?.into(), b.le32(4)?.into(), b.le16(8)?)
         };
-        mail.blocks.insert(id & !1, (at, size.into()));
+        // Packed ones also say how large they become.
+        let full = if mail.packed { b.le16(18)? } else { size };
+        mail.blocks.insert(id & !1, (at, size.into(), full.into()));
     }
     let mut leaves = Vec::new();
     mail.tree(place(224, 188)?, 0, &mut leaves);
@@ -119,9 +117,14 @@ impl Mailbox {
         if depth > 8 || out.len() > 20_000_000 {
             return None;
         }
-        let page = self.get(at, 512)?;
-        let foot = if self.wide { 488 } else { 496 };
-        let (count, size, level) = (page.u8(foot)?, page.u8(foot + 2)?, page.u8(foot + 3)?);
+        let page = self.get(at, if self.packed { 4096 } else { 512 })?;
+        let (count, size, level) = if self.packed {
+            (page.le16(4056)?, page.u8(4060)?, page.u8(4061)?)
+        } else {
+            let foot = if self.wide { 488 } else { 496 };
+            let count = page.u8(foot)?.into();
+            (count, page.u8(foot + 2)?, page.u8(foot + 3)?)
+        };
         for i in 0..usize::from(count) {
             let entry = page.part(i * usize::from(size), size.into())?;
             if level == 0 {
@@ -139,8 +142,14 @@ impl Mailbox {
     }
 
     fn block(&self, id: u64) -> Option<Vec<u8>> {
-        let &(at, size) = self.blocks.get(&(id & !1))?;
+        let &(at, size, full) = self.blocks.get(&(id & !1))?;
         let mut d = self.get(at, size)?;
+        if full != size {
+            let mut out = Vec::new();
+            let unpacking = flate2::read::ZlibDecoder::new(d.as_slice());
+            unpacking.take(1 << 16).read_to_end(&mut out).ok()?;
+            d = out;
+        }
         // Those that the file keeps for itself are left as they are.
         if self.swapped && id & 2 == 0 {
             d.iter_mut().for_each(|b| *b = SWAP[usize::from(*b)]);
@@ -211,9 +220,11 @@ impl Mailbox {
         }
         // Everything in the heap goes by its piece and number.
         let item = |id: u32| {
-            let piece: &Vec<u8> = heap.get((id >> 16) as usize)?;
+            // Larger pieces hold more things, so fewer bits tell the piece.
+            let bits = if self.packed { 19 } else { 16 };
+            let piece: &Vec<u8> = heap.get((id >> bits) as usize)?;
             let map = usize::from(piece.le16(0)?);
-            let n = (id >> 5 & 0x7ff) as usize;
+            let n = (id >> 5 & ((1 << (bits - 5)) - 1)) as usize;
             let from = usize::from(piece.le16(map + 4 + n.checked_sub(1)? * 2)?);
             let to = usize::from(piece.le16(map + 4 + n * 2)?);
             piece.get(from..to)

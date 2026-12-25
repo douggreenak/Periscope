@@ -1,18 +1,18 @@
 # File types
 
-530 file types and how Periscope 0.7.0 handles each. No list can hold every type there is, but **every file opens**:
+530 file types and how Periscope 1.0 handles each. No list can hold every type there is, but **every file opens**:
 one that is not supported, or not listed here, shows as text if it is text and as a hex dump
 otherwise. A file with an unknown extension, or none, is recognised by its contents where possible.
 
 | Status | Meaning | Types |
 |---|---|---|
-| Tested | Opened a file made by other software and it looked or read right | 304 |
+| Tested | Opened a file made by other software and it looked or read right | 310 |
 | Lightly tested | Works with small samples made for the test; no file from everyday use tried | 67 |
 | Not tested | Built, but never tried with a file | 7 |
 | Preview only | Shows the picture stored inside the file, not its real contents | 26 |
 | Preview only, not tested | Built to do the same, but never tried with a real file | 21 |
 | Contents only | Shown as the plain text or zip listing it is | 93 |
-| Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 12 |
+| Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 6 |
 
 Unless a note says otherwise, tests were run on Linux. macOS and Windows share the same core, so
 they read the same files, but video, audio, HEIC and AVIF go to each system's own
@@ -50,7 +50,7 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.ora` | OpenRaster | Preview only, not tested |  |
 | `.j2k` `.j2c` `.jpc` `.jpf` `.jpx` | Other JPEG 2000 | Tested | `.j2k` tested |
 | `.jxr` `.wdp` `.hdp` | JPEG XR | Tested | Every kind of pixel Windows writes, with bright light brought into range; no real HDR screenshot tried |
-| `.bpg` | BPG | Not supported |  |
+| `.bpg` | BPG | Tested | Needs FFmpeg |
 | `.pcx` | PC Paintbrush | Tested |  |
 | `.sgi` `.rgb` `.rgba` `.bw` | Silicon Graphics image | Tested |  |
 | `.ras` `.sun` | Sun raster | Tested |  |
@@ -117,7 +117,8 @@ Tested means one real sample from [raw.pixls.us](https://raw.pixls.us) for each.
 | `.sr2` `.srf` | Early Sony | Tested | |
 | `.fff` | Hasselblad and Imacon | Tested | |
 | `.gpr` | GoPro | Tested | |
-| `.braw` `.r3d` `.ari` | Cinema camera | Not supported |  |
+| `.ari` | ARRI camera | Tested | |
+| `.braw` `.r3d` | Blackmagic and RED cameras | Not supported | Only their makers' own software can read them |
 
 ## Video
 
@@ -127,8 +128,8 @@ Played by the system. Tested means a one-second sample played through on Linux w
 |---|---|---|---|
 | `.mp4` `.m4v` | MPEG-4 | Tested |  |
 | `.mov` | QuickTime | Tested |  |
-| `.mkv` | Matroska | Tested | Does not play on macOS |
-| `.webm` | WebM | Tested | Does not play on macOS |
+| `.mkv` | Matroska | Tested | On macOS, made ready by FFmpeg first |
+| `.webm` | WebM | Tested | On macOS, made ready by FFmpeg first |
 | `.avi` | AVI | Tested |  |
 | `.flv` `.f4v` | Flash video | Tested |  |
 | `.mpg` `.mpeg` | MPEG program stream | Tested |  |
@@ -141,7 +142,7 @@ Played by the system. Tested means a one-second sample played through on Linux w
 | `.divx` | DivX | Lightly tested | |
 | `.m2v` | Bare MPEG-2 video | Lightly tested | |
 | `.ogm` | Ogg media | Lightly tested | |
-| `.rm` `.rmvb` | RealMedia | Not supported | GStreamer on Linux could not play four samples. Export converts it |
+| `.rm` `.rmvb` | RealMedia | Tested | Made ready by FFmpeg first |
 | `.swf` | Flash animation | Tested | One still: the fullest frame. It does not play |
 | `.h264` `.264` `.h265` `.265` `.hevc` `.y4m` | Bare video stream | Lightly tested | Needs a system that can play it |
 
@@ -169,7 +170,7 @@ Tested on Linux with GStreamer, by playing a sample to its end without listening
 | `.tta` | True Audio | Tested |  |
 | `.ape` | Monkey's Audio | Tested | |
 | `.dts` | DTS | Lightly tested | |
-| `.dsf` `.dff` | DSD | Not supported | GStreamer on Linux could not play one. Export converts it |
+| `.dsf` `.dff` | DSD | Tested | Made ready by FFmpeg first |
 | `.mid` `.midi` | MIDI | Tested | Its tracks, notes and length in words; not played |
 | `.mod` `.xm` `.it` `.s3m` | Tracker music | Tested | Title and samples in words; not played. `.xm`, `.it` and `.s3m` not tested |
 
@@ -280,7 +281,7 @@ Words are shown without layout, except where pages are drawn.
 | `.eml` | Email | Lightly tested |  |
 | `.msg` | Outlook message | Tested |  |
 | `.mbox` | Mailbox | Contents only | Shown as text |
-| `.pst` `.ost` | Outlook mailbox | Tested | Folders and messages. `.ost` not tested, and not from Outlook 2013 or later |
+| `.pst` `.ost` | Outlook mailbox | Tested | Folders and messages. `.ost` not tested |
 | `.wpd` `.wp` `.wp5` `.wp6` | WordPerfect 5 and later | Tested |  |
 | `.wps` | Microsoft Works | Tested | Words not always in order |
 | `.pub` | Publisher | Tested | Words not always in order |

@@ -106,6 +106,8 @@ fn sniff(d: &[u8]) -> Option<&'static str> {
         _ if d.starts_with(b"SAI-CANVAS-TYPE0") => "sai2",
         _ if d.starts_with(b"QC4DC4D6") => "c4d",
         _ if d.starts_with(b"II\xbc") => "jxr",
+        _ if d.starts_with(b"BPG\xfb") => "bpg",
+        _ if d.starts_with(b"ARRI") => "ari",
         _ if d.starts_with(b"!BDN") => "pst",
         _ if d.starts_with(b"ARROW1") => "arrow",
         _ if d.starts_with(b"PAR1") => "parquet",

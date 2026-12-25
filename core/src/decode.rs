@@ -134,6 +134,7 @@ fn decode_any(path: &Path) -> Result<Image, Error> {
             return Ok(finish(picture, None));
         }
         "ff" => return farbfeld(path),
+        "bpg" => return crate::bpg::read(path),
         _ => {}
     }
     common(path)
