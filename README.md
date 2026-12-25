@@ -8,7 +8,8 @@ else, the bytes follow.
 [releases page](https://github.com/douggreenak/Periscope/releases); they are not signed yet.
 See the [roadmap](ROADMAP.md).
 
-Periscope is a viewer and deliberately edits nothing. It can hand the current file to another
+Periscope is a viewer and deliberately edits nothing, though it can
+[export a file to another format](#exporting). It can hand the current file to another
 app with *Open With*.
 
 - Opens a file and moves through its folder, or opens a folder as a grid of thumbnails.
@@ -100,6 +101,31 @@ as with the Hasselblad 3FR, Epson ERF and Olympus ORF samples, Periscope develop
 picture from the sensor data itself. That is slower (about 2 s for 39 MP, 0.3 s for 7 MP on
 the development machine) and plainer than the camera's own rendering.
 
+## Exporting
+
+**Export** in the top bar lists the other formats of the same kind as the file on screen. The new
+file goes in the folder being viewed or another you choose. The original stays as it is, and a
+file already there is never replaced. Browsing goes on meanwhile.
+
+| From | To |
+|---|---|
+| Any picture shown, camera RAW included | JPEG, PNG, WebP, AVIF, JPEG XL, TIFF, GIF, BMP, PDF, PSD, ICO, ICNS, TGA, QOI, PPM, EXR, HDR, FF |
+| Pages of PDFs, comics and DjVu | The same, as a folder with a picture for each page, or one PDF or CBZ |
+| Video | MP4, MOV, MKV, WebM, AVI, WMV and others, an animated GIF, or the sound alone |
+| Sound, subtitles | The usual formats of each |
+| 3D models | STL, 3MF, OBJ, PLY, GLB and others: the shape without colours |
+| Drawings made of lines | SVG, DXF |
+| Tables | XLSX, ODS, CSV, TSV, JSON, HTML, Markdown |
+| Documents and text | TXT, HTML, DOCX, ODT, RTF, EPUB: the words, without layout or pictures |
+| Fonts | TTF or OTF, WOFF |
+| Archives, folders, anything else | ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ |
+
+Pictures are saved with 8 bits a colour; WebP and JPEG XL without loss. HEIC, JPEG 2000 and WOFF2
+can be opened but not written.
+
+Video, sound and subtitles need [FFmpeg](https://ffmpeg.org). Periscope uses the one installed,
+or offers to download one for itself, once (19 to 30 MB).
+
 ## Damaged files
 
 A file that cannot be read shows a message. Headers claiming impossible sizes are refused
@@ -185,6 +211,7 @@ open macos/build/Periscope.app
 | I | Show or hide details |
 | Delete (⌘⌫ on macOS) | Move to trash |
 | Ctrl+O (⌘O) | Open |
+| Ctrl+E (⌘E) | Export to another format |
 
 ## Licence
 

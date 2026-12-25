@@ -37,6 +37,10 @@ internal static class Shell
         SHOpenWithDialog(window, ref info);
     }
 
+    /// <summary>Opens the folder a file is in, with the file selected.</summary>
+    public static void ShowInExplorer(string path) =>
+        System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHFileOperationW(ref FileOperation operation);
 

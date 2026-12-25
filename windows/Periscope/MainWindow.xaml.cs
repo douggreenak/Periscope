@@ -125,7 +125,13 @@ public sealed partial class MainWindow : Window
         SortReverse.IsChecked = settings.Descending;
         MediaOnlyButton.IsChecked = settings.MediaOnly;
         ApplyLayout();
-        AppWindow.Closing += (_, _) => SaveSettings();
+        AppWindow.Closing += (_, e) =>
+        {
+            SaveSettings();
+            if (loader.Exporting == 0) return;
+            e.Cancel = true;
+            CloseAfterAsking();
+        };
     }
 
     private void SaveSettings()
@@ -224,8 +230,9 @@ public sealed partial class MainWindow : Window
         CopyButton.Click += (_, _) => Copy();
         ShowButton.Click += (_, _) =>
         {
-            if (CurrentFile is { } file) Process.Start("explorer.exe", $"/select,\"{file}\"");
+            if (CurrentFile is { } file) Shell.ShowInExplorer(file);
         };
+        ExportButton.Click += (_, _) => Export();
 
         // Preview: arrows must reach us before the scroller or buttons use them.
         Root.PreviewKeyDown += OnKey;
@@ -333,11 +340,17 @@ public sealed partial class MainWindow : Window
         {
             if (e.Key == VirtualKey.O) ChooseFile();
             else if (e.Key == VirtualKey.C) Copy();
+            else if (e.Key == VirtualKey.E)
+            {
+                if (InGrid && Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
+                Export();
+            }
             else if (e.Key == VirtualKey.W)
             {
                 // Closing from code does not raise the event that saves.
                 SaveSettings();
-                Close();
+                if (loader.Exporting == 0) Close();
+                else CloseAfterAsking();
             }
             else handled = false;
         }
@@ -688,6 +701,7 @@ public sealed partial class MainWindow : Window
             F2   Rename
             Delete   Move to Recycle Bin
             Ctrl+O, Ctrl+C   Open, copy
+            Ctrl+E   Export to another format
             """;
         await Ask(new ContentDialog
         {

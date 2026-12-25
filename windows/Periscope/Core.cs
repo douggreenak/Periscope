@@ -15,6 +15,9 @@ public sealed record Frame(byte[] Pixels, int DelayMs);
 
 public sealed record Picture(int Width, int Height, IReadOnlyList<Frame> Frames);
 
+/// <summary>A format a file can be saved in, and how much must be downloaded first.</summary>
+public sealed record ExportTarget(string Id, string Name, long Download);
+
 /// <summary>The functions of periscope_core.dll; see core/include/periscope.h.</summary>
 internal static unsafe class Native
 {
@@ -62,7 +65,25 @@ internal static unsafe class Native
     [DllImport(Dll)] private static extern IntPtr ps_update_check([MarshalAs(Utf8)] string current, int package, out int status);
     [DllImport(Dll)] private static extern IntPtr ps_update_download([MarshalAs(Utf8)] string update, [MarshalAs(Utf8)] string folder, Progress progress, IntPtr context, out int status);
 
-    private static string Take(IntPtr text)
+    [DllImport(Dll)] private static extern IntPtr ps_export_targets([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern IntPtr ps_export(IntPtr loader, [MarshalAs(Utf8)] string path, [MarshalAs(Utf8)] string id, [MarshalAs(Utf8)] string folder, Progress progress, IntPtr context, out int status);
+    [DllImport(Dll)] public static extern nuint ps_exporting(IntPtr loader);
+    [DllImport(Dll)] public static extern void ps_export_stop(IntPtr loader);
+
+    /// <summary>The formats a file can be saved in, the likeliest first. Reads the file.</summary>
+    public static List<ExportTarget> ExportTargets(string path)
+    {
+        var targets = new List<ExportTarget>();
+        foreach (var line in Take(ps_export_targets(path)).Split('\n'))
+        {
+            var parts = line.Split('\t');
+            if (parts.Length == 3 && long.TryParse(parts[2], out var download))
+                targets.Add(new ExportTarget(parts[0], parts[1], download));
+        }
+        return targets;
+    }
+
+    internal static string Take(IntPtr text)
     {
         if (text == IntPtr.Zero) return "";
         var result = Marshal.PtrToStringUTF8(text)!;
@@ -182,6 +203,24 @@ public sealed class Loader
         var image = Native.ps_loader_thumbnail(handle, path, (uint)size, out _);
         return image == IntPtr.Zero ? null : Take(image);
     });
+
+    /// <summary>
+    /// Saves a file in another format. Blocks. Status 0 comes with the new
+    /// file's path, 2 with why it failed. Progress returns false to stop.
+    /// </summary>
+    public (int Status, string Text) Export(string path, string id, string folder, Func<double, bool> progress)
+    {
+        Native.Progress report = (_, done, total) => progress((double)done / Math.Max(total, 1)) ? 1 : 0;
+        var text = Native.Take(Native.ps_export(handle, path, id, folder, report, IntPtr.Zero, out var status));
+        GC.KeepAlive(report);
+        return (status, text);
+    }
+
+    /// <summary>How many exports are under way.</summary>
+    public int Exporting => (int)Native.ps_exporting(handle);
+
+    /// <summary>Stops them all, for the app to close.</summary>
+    public void StopExports() => Native.ps_export_stop(handle);
 
     private (Picture?, int) FromCore(string path)
     {

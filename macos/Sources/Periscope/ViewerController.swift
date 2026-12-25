@@ -25,6 +25,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     private var endObserver: NSObjectProtocol?
     private let details = DetailsView()
     private let content = ContentView()
+    private lazy var exporter = Exporter(viewer: self, loader: loader)
     /// Which change of picture the full-quality version has arrived for.
     private var sharp = 0
     /// Screen-sized pictures made ready for flipping.
@@ -87,6 +88,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         for view in [pictureView, playerView, textView, card, grid, strip, details] as [NSView] {
             content.addSubview(view)
         }
+        content.exports = exporter.rows
+        content.addSubview(exporter.rows)
         textView.isHidden = true
         card.isHidden = true
         card.enter.target = self
@@ -144,6 +147,11 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { mayClose() }
+
+    /// Asks first if something is still being exported.
+    func mayClose() -> Bool { exporter.mayClose() }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         content.fullScreen = true
@@ -737,6 +745,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             Space   Play or pause, or next picture
             Shift ← →   Skip 5 seconds of video
             M, L   Mute, repeat video
+            ⌘E   Export to another format
             ⌘⌫   Move to Trash
             """
         alert.beginSheetModal(for: window!)
@@ -835,6 +844,11 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         guard let url = current else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([url as NSURL])
+    }
+
+    @objc func exportItem(_ sender: Any?) {
+        selectFromGrid()
+        if let url = current { exporter.ask(url) }
     }
 
     @objc func showInFinder(_ sender: Any?) {
@@ -959,6 +973,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         ("grid", "Grid", "square.grid.2x2", #selector(toggleGrid(_:))),
         ("up", "Folder Above", "arrow.up", #selector(goUp(_:))),
         ("rotate", "Rotate", "rotate.right", #selector(rotateRight(_:))),
+        ("export", "Export", "square.and.arrow.up", #selector(exportItem(_:))),
         ("trash", "Move to Trash", "trash", #selector(moveToTrash(_:))),
         (
             "fullscreen", "Full Screen", "arrow.up.left.and.arrow.down.right",
@@ -969,7 +984,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .init("previous"), .init("next"), .init("up"), .flexibleSpace, .init("grid"), .init("rotate"),
-            .init("trash"), .init("fullscreen"),
+            .init("export"), .init("trash"), .init("fullscreen"),
         ]
     }
 
@@ -999,6 +1014,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 private final class ContentView: NSView {
     var fill: [NSView] = []
     var strip: NSView?
+    /// Exports under way, just above the thumbnails.
+    var exports: NSStackView?
     var details: NSView?
     var onDrop: ((URL) -> Void)?
     /// In full screen the row lies over the picture, out of sight until the
@@ -1052,6 +1069,17 @@ private final class ContentView: NSView {
             strip.frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: Strip.height)
             area.origin.y += Strip.height
             area.size.height -= Strip.height
+        }
+        if let exports, !exports.isHidden {
+            // Full screen is for the picture alone.
+            let height = CGFloat(exports.arrangedSubviews.count) * Exporter.rowHeight
+            exports.frame = NSRect(
+                x: area.minX, y: fullScreen ? -height : area.minY, width: area.width,
+                height: height)
+            if !fullScreen {
+                area.origin.y += height
+                area.size.height -= height
+            }
         }
         if let details, !details.isHidden {
             details.frame = NSRect(

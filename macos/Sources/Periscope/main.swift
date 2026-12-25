@@ -63,6 +63,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             [url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        viewer.mayClose() ? .terminateNow : .terminateCancel
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     private func makeMenu() -> NSMenu {
@@ -119,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ])
         menu("File", [
             item("Open…", #selector(V.openDocument(_:)), "o"),
+            item("Export…", #selector(V.exportItem(_:)), "e"),
             item("Show in Finder", #selector(V.showInFinder(_:)), "r"),
             openWith(),
             item("Rename…", #selector(V.renameItem(_:))),

@@ -36,6 +36,11 @@
             </AppBarButton>
             <AppBarSeparator />
             <AppBarButton x:Name="RotateButton" Icon="Rotate" Label="Rotate" ToolTipService.ToolTip="Rotate (R)" />
+            <AppBarButton x:Name="ExportButton" Label="Export (Ctrl+E)" ToolTipService.ToolTip="Export (Ctrl+E)">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xEDE1;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Delete" ToolTipService.ToolTip="Move to Recycle Bin (Del)" />
             <AppBarButton x:Name="FullButton" Label="Full screen" ToolTipService.ToolTip="Full screen (F)">
                 <AppBarButton.Icon>
@@ -162,5 +167,8 @@
                 </Button>
             </StackPanel>
         </Grid>
+
+        <StackPanel x:Name="Exports" Grid.Row="2" Canvas.ZIndex="2" Spacing="8" Width="360" Margin="0,0,20,20"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" />
     </Grid>
 </Window>

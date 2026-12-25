@@ -213,6 +213,7 @@ public sealed partial class MainWindow
         start.Environment["PS_FILE"] = CurrentFile ?? "";
         Process.Start(start);
         SaveSettings();
+        loader.StopExports();
         Close();
     }
 }

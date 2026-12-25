@@ -18,6 +18,12 @@ public sealed class Settings
     /// <summary>When updates were last looked for, in seconds since 1970.</summary>
     public long UpdateChecked { get; set; }
 
+    /// <summary>The format last exported to, and the folder last chosen for it.</summary>
+    public string ExportFormat { get; set; } = "";
+    public string ExportFolder { get; set; } = "";
+    /// <summary>Whether that folder was used, rather than the one being viewed.</summary>
+    public bool ExportElsewhere { get; set; }
+
     private static string File => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Periscope", "settings.json");

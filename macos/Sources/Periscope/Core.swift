@@ -127,6 +127,37 @@ final class Loader: @unchecked Sendable {
         return status == 1 ? systemLoad(url, maxSize: size)?.frames[0].image : nil
     }
 
+    /// Saves a file in another format. Blocks; `progress` returns false to stop.
+    func export(
+        _ url: URL, _ id: String, _ folder: URL, progress: @escaping (Double) -> Bool
+    ) -> Result<URL, LoadError> {
+        final class Report {
+            let call: (Double) -> Bool
+            init(_ call: @escaping (Double) -> Bool) { self.call = call }
+        }
+        let report = Report(progress)
+        var status: Int32 = 0
+        let text = withExtendedLifetime(report) {
+            ps_export(
+                handle, url.path, id, folder.path,
+                { context, done, total in
+                    let report = Unmanaged<Report>.fromOpaque(context!).takeUnretainedValue()
+                    return report.call(Double(done) / Double(max(total, 1))) ? 1 : 0
+                }, Unmanaged.passUnretained(report).toOpaque(), &status)
+        }
+        guard let text else { return .failure(LoadError(message: "Nothing was saved.")) }
+        defer { ps_string_free(text) }
+        let said = String(cString: text)
+        return status == 0
+            ? .success(URL(fileURLWithPath: said)) : .failure(LoadError(message: said))
+    }
+
+    /// How many exports are under way.
+    var exporting: Int { ps_exporting(handle) }
+
+    /// Stops them all, for the app to close.
+    func stopExports() { ps_export_stop(handle) }
+
     private func picture(from image: OpaquePointer) -> Result<Picture, LoadError> {
         periscopePicture(image)
     }
@@ -224,5 +255,17 @@ func fileInfo(_ url: URL) -> [(String, String)] {
     return String(cString: text).split(separator: "\n").compactMap {
         let parts = $0.split(separator: "\t", maxSplits: 1)
         return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+    }
+}
+
+/// The formats a file can be saved in, the likeliest first. Reads the file.
+func exportTargets(_ url: URL) -> [ExportTarget] {
+    guard let text = ps_export_targets(url.path) else { return [] }
+    defer { ps_string_free(text) }
+    return String(cString: text).split(separator: "\n").compactMap {
+        let parts = $0.split(separator: "\t")
+        guard parts.count == 3 else { return nil }
+        return ExportTarget(
+            id: String(parts[0]), name: String(parts[1]), download: Int(parts[2]) ?? 0)
     }
 }

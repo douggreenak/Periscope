@@ -42,7 +42,12 @@ and more. [docs/FILE-TYPES.md](docs/FILE-TYPES.md) says how well each works.
 0.7 added most of the rest: JPEG XR, DjVu, SAI, Flash stills, PICT, packed laser scans, binary
 USD, Alembic, packed comics, Outlook mailboxes and more.
 
-Not yet: BPG, QuarkXPress and cinema cameras' raw video; the shapes in JT, Creo, NX, Parasolid,
+0.8 adds **Export**: the file on screen saved in another format of its kind. The converters are in
+the core (`core/src/export/`), so all three apps offer the same formats; video and sound go
+through FFmpeg, run as a separate program.
+
+Not yet: exporting several files at once, documents with their layout, and choices of quality
+or size when exporting; BPG, QuarkXPress and cinema cameras' raw video; the shapes in JT, Creo, NX, Parasolid,
 ACIS and binary Maya files; copy, move and new folder; shaded faces for STEP and IGES; colours and textures on
 models; text in DXF drawings; the geometry inside DWG, Fusion, SolidWorks and other closed
 formats.

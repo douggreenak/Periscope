@@ -223,9 +223,9 @@ pub fn export(
     let target = targets(path)
         .into_iter()
         .find(|t| t.id == id)
-        .ok_or("this file cannot be saved in that format")?;
+        .ok_or("This file cannot be saved in that format.")?;
     if !folder.is_dir() {
-        return Err("the folder is not there".to_string());
+        return Err("The folder is not there.".to_string());
     }
     let mut out = Output {
         folder: folder.to_path_buf(),
@@ -238,6 +238,17 @@ pub fn export(
     }))
     .unwrap_or_else(|_| Err("the converter crashed".to_string()));
     done.and_then(|()| out.finish())
+        .map_err(|why| sentence(&why))
+}
+
+/// Starts a reason with a capital, as the apps show it by itself. "cancelled"
+/// stays, as they look for it.
+fn sentence(why: &str) -> String {
+    let mut letters = why.chars();
+    match letters.next() {
+        Some(first) if why != "cancelled" => first.to_uppercase().chain(letters).collect(),
+        _ => why.to_string(),
+    }
 }
 
 fn convert(

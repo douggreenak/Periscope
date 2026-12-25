@@ -28,9 +28,9 @@ pub(super) fn convert(
         return pages(path, id, out, progress);
     }
     let picture = match crate::decode(path) {
-        Err(Error::Unsupported) => system
-            .and_then(|read| read(path))
-            .ok_or("this system has no decoder for the file")?,
+        Err(Error::Unsupported) => system.and_then(|read| read(path)).ok_or(
+            "this system has no decoder for the file, so it can be neither shown nor exported",
+        )?,
         other => other.map_err(said)?,
     };
     if !progress(0.4) {

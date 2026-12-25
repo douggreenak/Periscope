@@ -28,7 +28,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Periscope <douggreenak@users.noreply.github.com>
 Depends: libc6 (>= 2.39), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)
-Recommends: libgtk-4-media-gstreamer, gstreamer1.0-libav, gstreamer1.0-plugins-good, heif-gdk-pixbuf, pkexec
+Recommends: libgtk-4-media-gstreamer, gstreamer1.0-libav, gstreamer1.0-plugins-good, heif-gdk-pixbuf, ffmpeg, pkexec
 Homepage: https://github.com/douggreenak/Periscope
 Description: fast viewer for every kind of file
  Opens pictures, camera RAW, video, audio, 3D models, PDF, text, archives

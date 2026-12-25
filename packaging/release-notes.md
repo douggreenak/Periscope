@@ -1,5 +1,15 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 0.8
+
+- **Export** in the top bar (Ctrl+E, ⌘E) saves the file on screen in another format of its kind,
+  in the folder being viewed or one you choose. The original is never changed, and no file is
+  ever replaced.
+  - Pictures: JPEG, PNG, WebP, AVIF, JPEG XL, TIFF, GIF, PDF, Photoshop, icons and more.
+  - Video, sound and subtitles, using FFmpeg. If it is not installed, Periscope offers to
+    download it once (19 to 30 MB).
+  - 3D models, drawings, tables, fonts and archives. Documents export their words only.
+
 ## New in 0.7
 
 - **JPEG XR**, which Windows uses for HDR screenshots, **DjVu** books, **PaintTool SAI** drawings,
