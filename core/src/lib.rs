@@ -13,6 +13,7 @@ mod flash;
 mod folder;
 mod fonts;
 mod format;
+mod groups;
 mod info;
 mod loader;
 mod mailbox;
@@ -38,7 +39,8 @@ mod update;
 
 pub use decode::{decode, Error, Frame, Image};
 pub use export::{export, targets, Progress, Target};
-pub use folder::{kind_of, natural_cmp, Folder, MediaKind, Sort};
+pub use folder::{kind_of, natural_cmp, show_hidden, Folder, MediaKind, Sort};
+pub use groups::{Group, GROUPS};
 pub use info::info;
 pub use loader::{Fallback, Loader, PixelOrder, FULL};
 pub use preview::{quick as quick_picture, thumbnail};

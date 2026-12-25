@@ -31,6 +31,20 @@ pub unsafe extern "C" fn ps_folder_open(path: *const c_char) -> *mut PsFolder {
     ps_folder_open_sorted(path, 0, 0, 0)
 }
 
+/// Whether folders opened from now on list hidden files.
+#[no_mangle]
+pub extern "C" fn ps_show_hidden(show: i32) {
+    crate::show_hidden(show != 0);
+}
+
+/// Groups of file types, a line each: a name, then extensions, with tabs between.
+#[no_mangle]
+pub extern "C" fn ps_type_groups() -> *mut c_char {
+    let line = |(name, types): &crate::Group| format!("{name}\t{}", types.join("\t"));
+    let lines: Vec<String> = crate::GROUPS.iter().map(line).collect();
+    CString::new(lines.join("\n")).map_or(ptr::null_mut(), CString::into_raw)
+}
+
 /// `sort`: 0 = name, 1 = date changed, 2 = size. `media_only` keeps just
 /// photos and videos.
 #[no_mangle]
@@ -330,6 +344,14 @@ pub unsafe extern "C" fn ps_loader_set_fallback(loader: *const Loader, fallback:
             Arc::try_unwrap(image).unwrap_or_else(|shared| (*shared).clone())
         })
     }));
+}
+
+/// Lets go of every picture kept, for an app that stays open out of sight.
+#[no_mangle]
+pub unsafe extern "C" fn ps_loader_rest(loader: *const Loader) {
+    if let Some(loader) = loader.as_ref() {
+        loader.rest();
+    }
 }
 
 /// Replaces the list of quick pictures to make, most urgent first.

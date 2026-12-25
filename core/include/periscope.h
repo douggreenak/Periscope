@@ -15,6 +15,11 @@ PsFolder *ps_folder_open(const char *path);
 /* sort: 0 = name, 1 = date changed, 2 = size. */
 PsFolder *ps_folder_open_sorted(const char *path, int32_t sort, int32_t descending,
                                 int32_t media_only);
+/* Whether folders opened from now on list hidden files. */
+void ps_show_hidden(int32_t show);
+/* Groups of file types, a line each: a name, then extensions, tabs between.
+ * Free with ps_string_free. */
+char *ps_type_groups(void);
 size_t ps_folder_count(const PsFolder *folder);
 size_t ps_folder_index(const PsFolder *folder);
 /* Valid until the folder is freed. */
@@ -58,6 +63,7 @@ PsImage *ps_loader_quick_ready(const PsLoader *loader, const char *path, int32_t
 /* Made if need be; blocks. Status as for load. */
 PsImage *ps_loader_quick(const PsLoader *loader, const char *path, int32_t *status,
                          int32_t *complete);
+void ps_loader_rest(const PsLoader *loader); /* lets go of every picture kept */
 void ps_loader_read_ahead(const PsLoader *loader, const char *const *paths, size_t count);
 /* A decoder for what the core cannot read: return ps_image_new(...) or NULL.
    Called on the core's threads. */

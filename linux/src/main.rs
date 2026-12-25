@@ -10,11 +10,13 @@ use periscope_core::{Loader, PixelOrder};
 mod browser;
 mod canvas;
 mod export;
+mod files;
+mod prefs;
 mod settings;
 mod update;
 mod window;
 
-const APP_ID: &str = "io.github.douggreenak.Periscope";
+pub const APP_ID: &str = "io.github.douggreenak.Periscope";
 
 fn main() -> glib::ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {

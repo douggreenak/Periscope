@@ -11,6 +11,7 @@ use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind, Scene};
 use crate::browser::Browser;
 use crate::canvas::{Canvas, Turn};
 use crate::export;
+use crate::files;
 use crate::settings::{sort_from_name, sort_name, Settings};
 use crate::update;
 
@@ -56,6 +57,7 @@ pub struct Viewer {
     pub(crate) toasts: adw::ToastOverlay,
     /// A row for each export under way.
     pub(crate) exports: gtk::Box,
+    pub(crate) actions: files::Files,
     browser: Browser,
     pub(crate) settings: RefCell<Settings>,
     /// The folder being shown, and the watch on it.
@@ -140,6 +142,7 @@ impl Viewer {
                 ("Thumbnails", "win.thumbnails"),
                 ("Details", "win.details"),
                 ("Photos and Videos Only", "win.media-only"),
+                ("Hidden Files", "win.hidden"),
             ]),
         );
         let sorting = gio::Menu::new();
@@ -156,18 +159,17 @@ impl Viewer {
         menu.append_section(
             None,
             &section(&[
-                ("Export…", "win.export"),
-                ("Copy", "win.copy"),
-                ("Rename…", "win.rename"),
-                ("Open With…", "win.open-with"),
-                ("Show in Files", "win.show-in-files"),
+                ("Go to Folder…", "win.go-to"),
+                ("Find…", "win.find"),
+                ("New Folder…", "win.new-folder"),
+                ("Paste", "win.paste"),
             ]),
         );
         menu.append_section(
             None,
             &section(&[
                 ("Check for Updates…", "win.update"),
-                ("Check Automatically", "win.auto-update"),
+                ("Preferences", "win.preferences"),
                 ("Keyboard Shortcuts", "win.shortcuts"),
             ]),
         );
@@ -185,6 +187,11 @@ impl Viewer {
             "document-save-as-symbolic",
             "Export (Ctrl+E)",
             "win.export",
+        ));
+        header.pack_end(&button(
+            "send-to-symbolic",
+            "Open in Default Program (Ctrl+Enter)",
+            "win.open-default",
         ));
         header.pack_end(&button(
             "user-trash-symbolic",
@@ -222,6 +229,8 @@ impl Viewer {
         text.set_right_margin(16);
         text.set_top_margin(12);
         text.set_bottom_margin(12);
+        // After its own entries for the text.
+        text.set_extra_menu(Some(&files::menu()));
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_child(Some(&text));
         let pager = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -282,6 +291,7 @@ impl Viewer {
         );
         stack.add_named(&browser.grid, Some("grid"));
         let settings = Settings::load();
+        periscope_core::show_hidden(settings.hidden);
         browser.strip.set_visible(settings.thumbnails);
         split.set_show_sidebar(settings.details);
 
@@ -352,6 +362,7 @@ impl Viewer {
             status,
             toasts,
             exports,
+            actions: files::Files::default(),
             browser,
             settings: RefCell::new(settings),
             folder: RefCell::default(),
@@ -402,6 +413,82 @@ impl Viewer {
     }
 
     pub fn open(self: &Rc<Self>, path: &Path) {
+        let before = self.place();
+        self.show_path(path);
+        files::left(self, before);
+    }
+
+    /// Goes back to where the window was.
+    pub(crate) fn return_to(self: &Rc<Self>, place: &files::Place) {
+        // By its folder, so that a highlighted folder is not gone into.
+        self.show_path(&place.folder);
+        let at = self.files.borrow().iter().position(|f| *f == place.file);
+        if let Some(at) = at {
+            self.index.set(at);
+            self.browser.select(at);
+            self.browser.enter_grid();
+            self.update_title();
+        }
+        if !place.grid && self.in_grid() {
+            self.leave_grid(self.index.get());
+        }
+    }
+
+    pub(crate) fn directory(&self) -> Option<PathBuf> {
+        self.folder.borrow().as_ref().map(|(d, _)| d.clone())
+    }
+
+    pub(crate) fn place(&self) -> Option<files::Place> {
+        let folder = self.directory()?;
+        Some(files::Place {
+            file: self.chosen().into_iter().next().unwrap_or_default(),
+            folder,
+            grid: self.in_grid(),
+        })
+    }
+
+    /// What a command acts on: everything highlighted in the grid, or else the
+    /// file on screen.
+    pub(crate) fn chosen(&self) -> Vec<PathBuf> {
+        if !self.in_grid() {
+            return self.current().into_iter().collect();
+        }
+        let files = self.files.borrow();
+        let marked = self.browser.highlighted();
+        marked
+            .iter()
+            .filter_map(|i| files.get(*i).cloned())
+            .collect()
+    }
+
+    /// Goes to the next file, wrapping round, that `wanted` picks.
+    pub(crate) fn go_to_next(self: &Rc<Self>, wanted: impl Fn(&Path) -> bool) -> bool {
+        let len = self.files.borrow().len();
+        let from = match self.browser.selected().filter(|_| self.in_grid()) {
+            Some(at) => at,
+            None => self.index.get(),
+        };
+        let found = {
+            let files = self.files.borrow();
+            (1..=len)
+                .map(|n| (from + n) % len)
+                .find(|i| wanted(&files[*i]))
+        };
+        let Some(at) = found else {
+            return false;
+        };
+        if self.in_grid() {
+            self.index.set(at);
+            self.browser.select(at);
+            self.browser.enter_grid();
+            self.update_title();
+        } else {
+            self.go(at);
+        }
+        true
+    }
+
+    fn show_path(self: &Rc<Self>, path: &Path) {
         self.stop_slideshow();
         match self.list(path) {
             Ok(folder) => {
@@ -499,7 +586,7 @@ impl Viewer {
     }
 
     /// Lists the folder again, staying on `keep` or else the current file.
-    fn refresh(self: &Rc<Self>, keep: Option<PathBuf>) {
+    pub(crate) fn refresh(self: &Rc<Self>, keep: Option<PathBuf>) {
         let Some(directory) = self.folder.borrow().as_ref().map(|(d, _)| d.clone()) else {
             return;
         };
@@ -507,12 +594,19 @@ impl Viewer {
             return;
         };
         let before = self.current();
+        let keeping = keep.is_some();
         let wanted = keep.or_else(|| before.clone());
         let found = wanted.and_then(|w| folder.files.iter().position(|f| *f == w));
         // If the current file has gone, stay at its place in the order.
         let index =
             found.unwrap_or_else(|| self.index.get().min(folder.files.len().saturating_sub(1)));
         let same_list = *self.files.borrow() == folder.files;
+        let in_grid = self.in_grid();
+        let marked = if in_grid && !same_list {
+            self.chosen()
+        } else {
+            Vec::new()
+        };
         self.index.set(index);
         self.files.replace(folder.files);
         let written = self.written.take();
@@ -525,7 +619,6 @@ impl Viewer {
                 }
             }
         }
-        let in_grid = self.in_grid();
         let rewritten = before.as_ref().is_some_and(|b| written.contains(b));
         if self.current() != before || rewritten {
             self.show();
@@ -533,8 +626,20 @@ impl Viewer {
                 self.enter_grid();
             }
         } else {
-            self.browser.select(index);
+            // A listing that is the same must not undo a longer highlight.
+            if !same_list || keeping {
+                self.browser.select(index);
+                if in_grid {
+                    self.browser.enter_grid();
+                }
+            }
             self.update_title();
+        }
+        if marked.len() > 1 && !keeping {
+            let still = files::still(marked, &self.files.borrow());
+            if !still.is_empty() {
+                self.browser.highlight(&still);
+            }
         }
     }
 
@@ -567,7 +672,7 @@ impl Viewer {
         self.stack.visible_child_name().as_deref() == Some("picture")
     }
 
-    fn in_grid(&self) -> bool {
+    pub(crate) fn in_grid(&self) -> bool {
         self.stack.visible_child_name().as_deref() == Some("grid")
     }
 
@@ -620,9 +725,9 @@ impl Viewer {
         self.show();
     }
 
-    fn toggle_grid(self: &Rc<Self>) {
+    pub(crate) fn toggle_grid(self: &Rc<Self>) {
         if self.in_grid() {
-            self.leave_grid(self.browser.selected());
+            self.leave_grid(self.browser.selected().unwrap_or(self.index.get()));
         } else {
             self.enter_grid();
         }
@@ -644,7 +749,7 @@ impl Viewer {
             return;
         }
         if self.in_grid() {
-            self.leave_grid(self.browser.selected());
+            self.leave_grid(self.browser.selected().unwrap_or(self.index.get()));
         }
         self.window.set_fullscreened(true);
         let viewer = Rc::downgrade(self);
@@ -715,17 +820,7 @@ impl Viewer {
             } else {
                 path.with_file_name(format!("{new}.{extension}"))
             };
-            // Never replace another file.
-            let moved = gio::File::for_path(&path).move_(
-                &gio::File::for_path(&target),
-                gio::FileCopyFlags::NONE,
-                gio::Cancellable::NONE,
-                None,
-            );
-            match moved {
-                Ok(()) => v.refresh(Some(target)),
-                Err(e) => v.toast(e.message()),
-            }
+            files::rename_to(&v, path.clone(), target);
         });
         dialog.present(Some(&self.window));
     }
@@ -736,20 +831,32 @@ impl Viewer {
             ("← →", "Previous, next"),
             ("Home, End", "First, last"),
             ("G", "Grid of thumbnails"),
-            ("Enter, Alt+↑", "Open folder, go up"),
+            ("Enter", "Open folder"),
             ("Page Up, Page Down", "Turn PDF pages"),
             ("+ −, mouse wheel", "Zoom"),
             ("0, 1", "Fit window, actual size"),
             ("R, Shift+R", "Rotate"),
             ("F", "Full screen"),
-            ("S, F5", "Slideshow"),
+            ("S", "Slideshow"),
             ("T, I", "Thumbnails, details"),
             ("Space", "Play or pause, or next picture"),
             ("Shift+← →", "Skip 5 seconds of video"),
             ("M, L", "Mute, repeat video"),
-            ("F2", "Rename"),
-            ("Delete", "Move to Trash"),
-            ("Ctrl+O, Ctrl+C", "Open, copy"),
+            ("Ctrl+O", "Open a file"),
+            ("Ctrl+Enter", "Open in the default program"),
+            ("Ctrl+X, Ctrl+C, Ctrl+V", "Cut, copy, paste"),
+            ("Ctrl+D, F2", "Duplicate, rename"),
+            ("Delete, Shift+Delete", "Move to Trash, delete for good"),
+            ("Ctrl+Z, Ctrl+Shift+Z", "Undo, redo"),
+            ("Ctrl+Shift+N", "New folder"),
+            ("Alt+←, Alt+→", "Back, forward"),
+            ("Alt+↑, Alt+Home", "Folder above, home folder"),
+            ("Ctrl+L", "Go to a folder by its path"),
+            ("Ctrl+F, F3", "Find by name, find next"),
+            ("Ctrl+H, F5", "Hidden files, list again"),
+            ("Ctrl+Shift+C", "Copy the path"),
+            ("Alt+Enter", "Details"),
+            ("Ctrl+,", "Preferences"),
             ("Ctrl+E", "Export to another format"),
         ] {
             let row = adw::ActionRow::new();
@@ -808,7 +915,7 @@ impl Viewer {
     }
 
     /// What is playing, video or sound.
-    fn media(&self) -> Option<gtk::MediaStream> {
+    pub(crate) fn media(&self) -> Option<gtk::MediaStream> {
         self.video
             .media_stream()
             .or_else(|| self.audio.media_stream())
@@ -847,6 +954,12 @@ impl Viewer {
             "rotate",
             "trash",
             "copy",
+            "cut",
+            "copy-path",
+            "duplicate",
+            "delete",
+            "open-default",
+            "open-item",
             "export",
             "show-in-files",
             "rename",
@@ -867,7 +980,7 @@ impl Viewer {
         }
     }
 
-    fn stop_video(&self) {
+    pub(crate) fn stop_video(&self) {
         if let Some(stream) = self.video.media_stream() {
             stream.pause();
         }
@@ -1316,8 +1429,11 @@ impl Viewer {
     }
 
     pub(crate) fn toast(&self, message: &str) {
-        self.toasts
-            .add_toast(adw::Toast::new(&glib::markup_escape_text(message)));
+        let toast = adw::Toast::new(&glib::markup_escape_text(message));
+        // The newest matters most: waiting its turn, it would come too late.
+        toast.set_priority(adw::ToastPriority::High);
+        toast.set_timeout(3);
+        self.toasts.add_toast(toast);
     }
 
     fn choose_file(self: &Rc<Self>) {
@@ -1330,44 +1446,7 @@ impl Viewer {
         });
     }
 
-    fn trash(self: &Rc<Self>) {
-        let Some(path) = self.current() else {
-            return;
-        };
-        self.stop_video();
-        match gio::File::for_path(&path).trash(gio::Cancellable::NONE) {
-            Ok(()) => {
-                let mut files = self.files.borrow_mut();
-                files.retain(|p| *p != path);
-                let last = files.len().saturating_sub(1);
-                drop(files);
-                self.browser.set_files(&self.files.borrow());
-                self.index.set(self.index.get().min(last));
-                let in_grid = self.in_grid();
-                self.show();
-                if in_grid {
-                    self.enter_grid();
-                }
-                self.toast("Moved to Trash");
-            }
-            Err(e) => self.toast(e.message()),
-        }
-    }
-
-    fn copy(&self) {
-        let Some(path) = self.current() else {
-            return;
-        };
-        let file = gio::File::for_path(&path);
-        let list = gdk::FileList::from_array(&[file]);
-        let content = gdk::ContentProvider::for_value(&list.to_value());
-        match self.window.clipboard().set_content(Some(&content)) {
-            Ok(()) => self.toast("Copied"),
-            Err(e) => self.toast(&e.to_string()),
-        }
-    }
-
-    fn add_action(self: &Rc<Self>, name: &str, run: impl Fn(&Rc<Viewer>) + 'static) {
+    pub(crate) fn add_action(self: &Rc<Self>, name: &str, run: impl Fn(&Rc<Viewer>) + 'static) {
         let action = gio::SimpleAction::new(name, None);
         let viewer = Rc::downgrade(self);
         action.connect_activate(move |_, _| {
@@ -1402,6 +1481,23 @@ impl Viewer {
             }
         });
         self.window.add_action(&media_only);
+        let hidden = gio::SimpleAction::new_stateful(
+            "hidden",
+            None,
+            &self.settings.borrow().hidden.to_variant(),
+        );
+        let viewer = Rc::downgrade(self);
+        hidden.connect_activate(move |action, _| {
+            if let Some(v) = viewer.upgrade() {
+                let show = !v.settings.borrow().hidden;
+                action.set_state(&show.to_variant());
+                v.settings.borrow_mut().hidden = show;
+                periscope_core::show_hidden(show);
+                v.save_settings();
+                v.refresh(None);
+            }
+        });
+        self.window.add_action(&hidden);
         self.add_action("first", |v| v.go(0));
         self.add_action("last", |v| v.go(v.files.borrow().len().saturating_sub(1)));
         self.add_action("fit", |v| v.canvas.fit());
@@ -1410,7 +1506,7 @@ impl Viewer {
         self.add_action("zoom-out", |v| v.canvas.zoom_by(0.8, None));
         self.add_action("rotate", |v| v.canvas.rotate(true));
         self.add_action("rotate-back", |v| v.canvas.rotate(false));
-        self.add_action("trash", |v| v.trash());
+        files::add_actions(self);
         self.add_action("thumbnails", |v| {
             let shown = !v.settings.borrow().thumbnails;
             v.settings.borrow_mut().thumbnails = shown;
@@ -1509,7 +1605,6 @@ impl Viewer {
             v.split.set_show_sidebar(!v.split.shows_sidebar());
             v.show_details();
         });
-        self.add_action("copy", |v| v.copy());
         self.add_action("export", export::open);
         self.add_action("fullscreen", |v| {
             v.window.set_fullscreened(!v.window.is_fullscreen())
@@ -1538,52 +1633,92 @@ impl Viewer {
             let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
             let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
-            if alt && key == Key::Up {
-                let _ = WidgetExt::activate_action(&v.window, "win.up", None);
+            // The same in the grid as on a picture.
+            let reading = v.stack.visible_child_name().as_deref() == Some("text");
+            let action = match key {
+                Key::Up if alt => "up",
+                Key::Down if alt => "open-item",
+                Key::Left if alt => "back",
+                Key::Right if alt => "forward",
+                Key::Home if alt => "home",
+                Key::Return | Key::KP_Enter if alt => "details",
+                Key::Return | Key::KP_Enter if ctrl => "open-default",
+                Key::N if ctrl => "new-folder",
+                Key::C if ctrl => "copy-path",
+                Key::a if ctrl && reading => return glib::Propagation::Proceed,
+                Key::c if ctrl && reading && v.text.buffer().has_selection() => {
+                    return glib::Propagation::Proceed
+                }
+                Key::c if ctrl => "copy",
+                Key::x if ctrl => "cut",
+                Key::v if ctrl => "paste",
+                Key::d if ctrl => "duplicate",
+                Key::z if ctrl => "undo",
+                Key::Z | Key::y if ctrl => "redo",
+                Key::l if ctrl => "go-to",
+                Key::h if ctrl => "hidden",
+                Key::f if ctrl => "find",
+                Key::g if ctrl => "find-next",
+                Key::F3 => "find-next",
+                Key::i if ctrl => "details",
+                Key::r if ctrl => "reload",
+                Key::F5 => "reload",
+                Key::comma if ctrl => "preferences",
+                Key::o if ctrl => "open",
+                Key::e if ctrl => "export",
+                Key::Delete if shift => "delete",
+                Key::Menu => {
+                    files::pop_up(&v, &v.toasts, 40.0, 40.0);
+                    return glib::Propagation::Stop;
+                }
+                Key::F10 if shift => {
+                    files::pop_up(&v, &v.toasts, 40.0, 40.0);
+                    return glib::Propagation::Stop;
+                }
+                Key::q | Key::w if ctrl => {
+                    v.window.close();
+                    return glib::Propagation::Stop;
+                }
+                _ => "",
+            };
+            if !action.is_empty() {
+                v.held.set(None);
+                if let Some(at) = v.browser.selected().filter(|_| v.in_grid()) {
+                    v.index.set(at);
+                }
+                let _ = WidgetExt::activate_action(&v.window, &format!("win.{action}"), None);
                 return glib::Propagation::Stop;
             }
             // In the grid the arrows, Enter and Space move about it.
             if v.in_grid() {
                 let action = match key {
+                    // Selecting all and the like is the grid's own.
+                    _ if ctrl => return glib::Propagation::Proceed,
                     Key::g | Key::Escape => "grid",
                     Key::Delete => "trash",
                     Key::F2 => "rename",
                     Key::f | Key::F11 => "fullscreen",
                     Key::question | Key::F1 => "shortcuts",
-                    Key::o if ctrl => "open",
-                    Key::e if ctrl => "export",
-                    Key::q | Key::w if ctrl => {
-                        v.window.close();
-                        return glib::Propagation::Stop;
-                    }
                     _ => return glib::Propagation::Proceed,
                 };
                 // Act on the highlighted file, not the one last viewed.
-                v.index.set(v.browser.selected());
+                if let Some(at) = v.browser.selected() {
+                    v.index.set(at);
+                }
                 let _ = WidgetExt::activate_action(&v.window, &format!("win.{action}"), None);
                 return glib::Propagation::Stop;
             }
-            // Text scrolls and copies for itself.
-            if v.stack.visible_child_name().as_deref() == Some("text") {
-                let copying = ctrl && key == Key::c && v.text.buffer().has_selection();
-                if copying
-                    || matches!(
-                        key,
-                        Key::Up | Key::Down | Key::Page_Up | Key::Page_Down | Key::Home | Key::End
-                    )
-                {
-                    return glib::Propagation::Proceed;
-                }
+            // Text scrolls for itself.
+            if reading
+                && matches!(
+                    key,
+                    Key::Up | Key::Down | Key::Page_Up | Key::Page_Down | Key::Home | Key::End
+                )
+            {
+                return glib::Propagation::Proceed;
             }
             let paged = v.pages.get() > 1;
             let action = match key {
-                Key::o if ctrl => "open",
-                Key::c if ctrl => "copy",
-                Key::e if ctrl => "export",
-                Key::q | Key::w if ctrl => {
-                    v.window.close();
-                    return glib::Propagation::Stop;
-                }
                 _ if ctrl || modifiers.contains(gdk::ModifierType::ALT_MASK) => {
                     return glib::Propagation::Proceed
                 }
@@ -1614,7 +1749,7 @@ impl Viewer {
                 Key::t => "thumbnails",
                 Key::i => "details",
                 Key::g => "grid",
-                Key::s | Key::F5 => "slideshow",
+                Key::s => "slideshow",
                 Key::m => "mute",
                 Key::l => "loop",
                 Key::F2 => "rename",
@@ -1659,6 +1794,54 @@ impl Viewer {
             }
         });
         self.window.add_controller(drop);
+
+        for list in [&self.browser.strip, &self.browser.grid] {
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            // Before the list takes the click for its own.
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let viewer = Rc::downgrade(self);
+            click.connect_pressed(move |click, _, x, y| {
+                let list = click.widget().and_downcast::<gtk::ScrolledWindow>();
+                let (Some(v), Some(list)) = (viewer.upgrade(), list) else {
+                    return;
+                };
+                click.set_state(gtk::EventSequenceState::Claimed);
+                let Some(file) = Browser::file_at(&list, x, y) else {
+                    return;
+                };
+                let at = v.files.borrow().iter().position(|f| *f == file);
+                let Some(at) = at else {
+                    return;
+                };
+                if !v.in_grid() {
+                    v.go(at);
+                } else {
+                    // Within a longer highlight the commands are for all of it.
+                    if !v.browser.highlighted().contains(&at) {
+                        v.browser.select(at);
+                    }
+                    v.index.set(at);
+                }
+                files::pop_up(&v, &list, x, y);
+            });
+            list.add_controller(click);
+        }
+        for stage in [
+            self.canvas.upcast_ref::<gtk::Widget>(),
+            self.video.upcast_ref(),
+            self.status.upcast_ref(),
+        ] {
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            let viewer = Rc::downgrade(self);
+            click.connect_pressed(move |click, _, x, y| {
+                if let (Some(v), Some(on)) = (viewer.upgrade(), click.widget()) {
+                    files::pop_up(&v, &on, x, y);
+                }
+            });
+            stage.add_controller(click);
+        }
 
         let double = gtk::GestureClick::new();
         let viewer = Rc::downgrade(self);

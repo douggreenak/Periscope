@@ -2,6 +2,29 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as Memory};
+
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether listings from now on include hidden files.
+pub fn show_hidden(show: bool) {
+    HIDDEN.store(show, Memory::Relaxed);
+}
+
+fn is_hidden(entry: &std::fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // On Windows this comes with the listing and costs nothing.
+        if entry
+            .metadata()
+            .is_ok_and(|m| m.file_attributes() & 0x2 != 0)
+        {
+            return true;
+        }
+    }
+    entry.file_name().as_encoded_bytes().starts_with(b".")
+}
 
 /// How a file is shown. The values are those of the C interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,8 +255,9 @@ impl Folder {
         let mut files: Vec<PathBuf> = Vec::new();
         match std::fs::read_dir(&dir) {
             Ok(entries) => {
+                let hidden = HIDDEN.load(Memory::Relaxed);
                 for entry in entries.filter_map(Result::ok) {
-                    if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                    if !hidden && is_hidden(&entry) {
                         continue;
                     }
                     let found = entry.path();

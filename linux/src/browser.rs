@@ -37,6 +37,8 @@ pub struct Browser {
     grid_list: gtk::GridView,
     names: gtk::StringList,
     selection: gtk::SingleSelection,
+    /// The grid's own, as several may be highlighted there.
+    many: gtk::MultiSelection,
     queue: Arc<Queue>,
 }
 
@@ -57,6 +59,8 @@ impl Browser {
         let names = gtk::StringList::new(&[]);
         let selection = gtk::SingleSelection::new(Some(names.clone()));
 
+        let many = gtk::MultiSelection::new(Some(names.clone()));
+
         let strip_list = gtk::ListView::new(
             Some(selection.clone()),
             Some(factory(&queue, 96, 64, false)),
@@ -70,10 +74,8 @@ impl Browser {
             .child(&strip_list)
             .build();
 
-        let grid_list = gtk::GridView::new(
-            Some(selection.clone()),
-            Some(factory(&queue, 192, 144, true)),
-        );
+        let grid_list =
+            gtk::GridView::new(Some(many.clone()), Some(factory(&queue, 192, 144, true)));
         grid_list.set_max_columns(32);
         grid_list.add_css_class("navigation-sidebar");
         grid_list.connect_activate(move |_, position| opened(position as usize));
@@ -89,6 +91,7 @@ impl Browser {
             grid_list,
             names,
             selection,
+            many,
             queue,
         }
     }
@@ -103,21 +106,44 @@ impl Browser {
     pub fn reload(&self, index: usize) {
         if let Some(name) = self.names.string(index as u32) {
             let selected = self.selection.selected();
+            let marked = self.many.is_selected(index as u32);
             self.names.splice(index as u32, 1, &[&name]);
             self.selection.set_selected(selected);
+            if marked {
+                self.many.select_item(index as u32, false);
+            }
         }
     }
 
-    /// The position highlighted now, which in the grid moves with the arrows.
-    pub fn selected(&self) -> usize {
-        self.selection.selected() as usize
+    /// Every position highlighted in the grid.
+    pub fn highlighted(&self) -> Vec<usize> {
+        let set = self.many.selection();
+        (0..set.size() as u32)
+            .map(|n| set.nth(n) as usize)
+            .collect()
+    }
+
+    pub fn highlight(&self, positions: &[u32]) {
+        let mask = gtk::Bitset::new_empty();
+        for at in positions {
+            mask.add(*at);
+        }
+        let all = gtk::Bitset::new_range(0, self.names.n_items());
+        self.many.set_selection(&mask, &all);
+    }
+
+    /// The first position highlighted in the grid, if any.
+    pub fn selected(&self) -> Option<usize> {
+        let set = self.many.selection();
+        (!set.is_empty()).then(|| set.minimum() as usize)
     }
 
     pub fn select(&self, index: usize) {
         self.queue.near.store(index as u32, Ordering::Relaxed);
         if (index as u32) < self.names.n_items() {
             self.selection.set_selected(index as u32);
-            reveal(&self.strip_list, &self.selection, |list, at| {
+            self.many.select_item(index as u32, true);
+            reveal(&self.strip_list, index as u32, |list, at| {
                 list.scroll_to(at, gtk::ListScrollFlags::NONE, None)
             });
         }
@@ -126,27 +152,48 @@ impl Browser {
     /// Scrolls the grid to the selection and gives it the keyboard.
     pub fn enter_grid(&self) {
         self.queue.near.store(u32::MAX, Ordering::Relaxed);
-        reveal(&self.grid_list, &self.selection, |grid, at| {
-            grid.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
-            grid.grab_focus();
-        });
+        if let Some(at) = self.selected() {
+            reveal(&self.grid_list, at as u32, |grid, at| {
+                grid.scroll_to(at, gtk::ListScrollFlags::FOCUS, None);
+                grid.grab_focus();
+            });
+        }
+    }
+
+    /// The file under a point of the row or the grid.
+    pub fn file_at(list: &gtk::ScrolledWindow, x: f64, y: f64) -> Option<PathBuf> {
+        let mut widget = list.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(at) = widget {
+            // Past the cell itself there would only be its neighbours.
+            if at == *list || at.is::<gtk::ListView>() || at.is::<gtk::GridView>() {
+                return None;
+            }
+            let cell = at.clone().downcast::<gtk::Box>().ok();
+            let cell = cell.or_else(|| at.first_child().and_downcast());
+            let image = cell
+                .and_then(|c| c.first_child())
+                .and_downcast::<gtk::Image>();
+            if let Some(image) = image {
+                return gio::File::for_uri(&image.widget_name()).path();
+            }
+            widget = at.parent();
+        }
+        None
     }
 }
 
 /// A list without a size yet ignores a request to scroll, so ask on each frame
 /// until it has one.
-fn reveal<W: IsA<gtk::Widget>>(
-    list: &W,
-    selection: &gtk::SingleSelection,
-    scroll: impl Fn(&W, u32) + 'static,
-) {
-    let selection = selection.clone();
+fn reveal<W: IsA<gtk::Widget>>(list: &W, at: u32, scroll: impl Fn(&W, u32) + 'static) {
+    // Only the latest matters where several wait for the first layout.
+    let known = list.as_ref();
+    known.set_widget_name(&at.to_string());
     list.add_tick_callback(move |list, _| {
         if list.width() == 0 {
             return glib::ControlFlow::Continue;
         }
-        if selection.selected() != gtk::INVALID_LIST_POSITION {
-            scroll(list, selection.selected());
+        if list.widget_name() == at.to_string() {
+            scroll(list, at);
         }
         glib::ControlFlow::Break
     });

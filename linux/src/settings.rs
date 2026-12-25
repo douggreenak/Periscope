@@ -1,11 +1,14 @@
 //! What is remembered between runs, in the user's configuration folder.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gtk::glib;
 use periscope_core::Sort;
 
 const GROUP: &str = "window";
+/// The program each type opened in before Periscope became its default.
+const DEFAULTS: &str = "defaults-before";
 
 #[derive(Clone)]
 pub struct Settings {
@@ -19,6 +22,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Leaves folders and other files out of the listing.
     pub media_only: bool,
+    pub hidden: bool,
+    pub defaults_before: HashMap<String, String>,
     /// Seconds since 1970.
     pub checked: i64,
     /// The format last exported to, and the folder last chosen for it.
@@ -40,6 +45,8 @@ impl Default for Settings {
             descending: false,
             auto_update: true,
             media_only: false,
+            hidden: false,
+            defaults_before: HashMap::new(),
             checked: 0,
             export_format: String::new(),
             export_folder: PathBuf::new(),
@@ -90,6 +97,14 @@ impl Settings {
         settings.descending = flag("descending", false);
         settings.auto_update = flag("auto-update", true);
         settings.media_only = flag("media-only", false);
+        settings.hidden = flag("hidden-files", false);
+        for kind in keys.keys(DEFAULTS).iter().flatten() {
+            if let Ok(id) = keys.string(DEFAULTS, kind) {
+                settings
+                    .defaults_before
+                    .insert(kind.to_string(), id.to_string());
+            }
+        }
         settings.checked = keys.int64(GROUP, "update-checked").unwrap_or(0);
         let text = |key| keys.string(GROUP, key).unwrap_or_default().to_string();
         settings.export_format = text("export-format");
@@ -112,6 +127,10 @@ impl Settings {
         keys.set_boolean(GROUP, "descending", self.descending);
         keys.set_boolean(GROUP, "auto-update", self.auto_update);
         keys.set_boolean(GROUP, "media-only", self.media_only);
+        keys.set_boolean(GROUP, "hidden-files", self.hidden);
+        for (kind, id) in &self.defaults_before {
+            keys.set_string(DEFAULTS, kind, id);
+        }
         keys.set_int64(GROUP, "update-checked", self.checked);
         keys.set_string(GROUP, "sort", sort_name(self.sort));
         keys.set_string(GROUP, "export-format", &self.export_format);

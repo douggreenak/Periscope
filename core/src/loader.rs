@@ -188,6 +188,21 @@ impl Loader {
         }
     }
 
+    /// Lets go of every picture kept, for an app that stays open out of sight.
+    pub fn rest(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.queue.clear();
+        state.ahead.clear();
+        // Freed after the lock is, as there may be a gigabyte.
+        let kept = (
+            std::mem::take(&mut state.cache),
+            std::mem::take(&mut state.quick),
+            std::mem::take(&mut state.thumbnails),
+        );
+        drop(state);
+        drop(kept);
+    }
+
     /// How many threads are worth making thumbnails on.
     pub fn thumbnail_threads() -> usize {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
