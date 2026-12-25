@@ -57,6 +57,8 @@ pub(crate) const EXTENSIONS: &[&str] = &[
     "dwf",
     "dwfx",
     "dgn",
+    "c4d",
+    "prt",
 ];
 
 /// The stored picture, still encoded.
@@ -79,8 +81,9 @@ pub(crate) fn find(path: &Path, format: &str) -> Option<Vec<u8>> {
         // SolidWorks, Inventor and SketchUp files: a picture somewhere inside.
         "clip" | "afphoto" | "afdesign" | "afpub" => pictures_in(path, false),
         "rvt" | "rfa" | "rte" | "rft" | "max" | "dgn" | "par" | "psm" => embedded(path),
-        "catpart" | "catproduct" | "catdrawing" | "pspimage" => pictures_in(path, true),
+        "prt" | "catpart" | "catproduct" | "catdrawing" | "pspimage" => pictures_in(path, true),
         "3dm" => rhino(path),
+        "c4d" => cinema(path),
         "procreate" => zipped(path, |name| name == "quicklook/thumbnail.png"),
         "xd" => zipped(path, |name| matches!(name, "preview.png" | "thumbnail.png")),
         "fig" => zipped(path, |name| name == "thumbnail.png"),
@@ -406,6 +409,19 @@ fn written(path: &Path, before: &[u8], after: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Rhino packs its bitmap's pixels, after a plain header.
+/// Cinema 4D puts a JPEG at the very start, with its size in front.
+fn cinema(path: &Path) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    let head = read_at(&mut file, 0, 64)?;
+    if !head.starts_with(b"QC4DC4D6") {
+        return None;
+    }
+    let at = memchr::memmem::find(&head, &[0xff, 0xd8, 0xff])?;
+    let size = head.get(at.checked_sub(3)?..at)?;
+    let size = u64::from(u32::from_be_bytes([0, size[0], size[1], size[2]]));
+    read_at(&mut file, at as u64, size)
+}
+
 fn rhino(path: &Path) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     File::open(path)

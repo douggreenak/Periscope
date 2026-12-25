@@ -13,9 +13,10 @@ use crate::mesh::{too_many, Point, Triangle, MAX_FILE, MAX_TRIANGLES};
 
 pub(crate) const EXTENSIONS: &[&str] = &[
     "ply", "off", "amf", "gltf", "glb", "dxf", "gcode", "gco", "nc", "ngc", "bgcode", "step",
-    "stp", "p21", "iges", "igs", "fbx", "dae", "3ds", "lwo", "wrl", "vrml", "x3d", "usda", "vox",
-    "las", "pcd", "xyz", "gbr", "ger", "gtl", "gbl", "gto", "gbo", "gts", "gbs", "gko", "drl",
-    "plt", "hpgl", "shp", "geojson", "kml", "gpx", "dgn7",
+    "stp", "p21", "iges", "igs", "fbx", "dae", "3ds", "lwo", "wrl", "vrml", "x3d", "usda", "usdc",
+    "usd", "usdz", "abc", "e57", "laz", "vox", "las", "pcd", "xyz", "gbr", "ger", "gtl", "gbl",
+    "gto", "gbo", "gts", "gbs", "gko", "drl", "plt", "hpgl", "shp", "geojson", "kml", "gpx",
+    "dgn7",
 ];
 
 pub(crate) const MAX_LINES: usize = 6_000_000;
@@ -67,9 +68,6 @@ pub(crate) fn single(p: [f64; 3]) -> Point {
 }
 
 pub(crate) fn open(path: &Path, format: &str) -> Result<Drawing, Error> {
-    if format == "bgcode" {
-        return Err(failed("binary G-code cannot be drawn yet"));
-    }
     let data = read_capped(path, MAX_FILE)?;
     let mut drawing = match format {
         "ply" => ply(&data)?,
@@ -79,6 +77,9 @@ pub(crate) fn open(path: &Path, format: &str) -> Result<Drawing, Error> {
         "dxf" => dxf(&data)?,
         "step" | "stp" | "p21" => step(&data)?,
         "iges" | "igs" => iges(&data)?,
+        "bgcode" => {
+            gcode(&crate::packed::plain_gcode(&data).ok_or_else(|| failed("the file is damaged"))?)?
+        }
         "gcode" | "gco" | "nc" | "ngc" => gcode(&data)?,
         _ => crate::shapes::open(&data, format)?,
     };
@@ -1091,6 +1092,10 @@ fn gcode(data: &[u8]) -> Result<Drawing, Error> {
                 ('G' | 'M', Some(v)) => codes.push((letter, (v * 10.0) as i64)),
                 (_, v) => values[(letter as u8 - b'A') as usize] = v,
             }
+        }
+        // Settings of the machine have numbers for X, Y and Z too, and move nothing.
+        if codes.iter().any(|c| c.0 == 'M') && !codes.iter().any(|c| c.0 == 'G') {
+            values = [None; 26];
         }
         let get = |c: u8| values[(c - b'A') as usize];
         let mut set = false;

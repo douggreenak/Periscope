@@ -703,13 +703,81 @@ pub(crate) fn type1(d: &[u8]) -> Option<String> {
 }
 
 /// A sample of a font made of dots.
+/// By code: width to the next, box (width, height, x, y), and rows of dots.
+type Dots = HashMap<u32, (i32, [i32; 4], Vec<u32>)>;
+
+/// Windows' bitmap fonts: one alone, or several sizes in a 16-bit library.
+pub(crate) fn fnt(d: &[u8]) -> Option<image::DynamicImage> {
+    if !d.starts_with(b"MZ") {
+        return one_fnt(d);
+    }
+    let head = d.le32(60)? as usize;
+    if d.part(head, 2)? != b"NE" {
+        return None;
+    }
+    let table = head + usize::from(d.le16(head + 36)?);
+    let shift = u32::from(d.le16(table)?).min(16);
+    let mut at = table + 2;
+    let mut best: Option<&[u8]> = None;
+    loop {
+        let (kind, count) = (d.le16(at)?, usize::from(d.le16(at + 2)?));
+        if kind == 0 {
+            break;
+        }
+        at += 8;
+        for i in 0..count {
+            let entry = at + i * 12;
+            let from = usize::from(d.le16(entry)?) << shift;
+            let size = usize::from(d.le16(entry + 2)?) << shift;
+            let font = d.get(from..(from + size).min(d.len()))?;
+            // The largest shows the most.
+            let tall = |f: &[u8]| f.le16(88).filter(|&h| h <= 32);
+            if kind == 0x8008 && best.is_none_or(|b| tall(b) < tall(font)) {
+                best = Some(font);
+            }
+        }
+        at += count * 12;
+    }
+    one_fnt(best?)
+}
+
+fn one_fnt(d: &[u8]) -> Option<image::DynamicImage> {
+    let version = d.le16(0)?;
+    if !matches!(version, 0x200 | 0x300) || d.le16(66)? & 1 != 0 {
+        return None;
+    }
+    let (up, tall) = (i32::from(d.le16(74)?), i32::from(d.le16(88)?));
+    let (first, last) = (d.u8(95)?, d.u8(96)?);
+    let mut glyphs = Dots::new();
+    for (i, code) in (first..=last).enumerate() {
+        let (wide, from) = if version == 0x300 {
+            (d.le16(148 + i * 6)?, d.le32(150 + i * 6)? as usize)
+        } else {
+            (d.le16(118 + i * 4)?, d.le16(120 + i * 4)?.into())
+        };
+        // Strips eight dots wide, each from top to bottom.
+        let strips = usize::from(wide).div_ceil(8).min(4);
+        let high = tall.clamp(0, 256) as usize;
+        let rows = (0..high)
+            .map(|y| {
+                (0..strips).fold(0, |v, s| {
+                    let b = d.u8(from + s * high + y).unwrap_or(0);
+                    v | u32::from(b) << (24 - 8 * s)
+                })
+            })
+            .collect();
+        let size = [wide.into(), tall, 0, up - tall];
+        glyphs.insert(code.into(), (wide.into(), size, rows));
+    }
+    sheet(&glyphs, up, tall - up)
+}
+
 pub(crate) fn bdf(d: &[u8]) -> Option<image::DynamicImage> {
     let text = String::from_utf8_lossy(d);
     if !text.starts_with("STARTFONT") {
         return None;
     }
-    // By code: width to the next, box (width, height, x, y), and rows of dots.
-    let mut glyphs: HashMap<u32, (i32, [i32; 4], Vec<u32>)> = HashMap::new();
+    let mut glyphs = Dots::new();
     let (mut code, mut step, mut size, mut rows) = (0, 0, [0; 4], None::<Vec<u32>>);
     let (mut up, mut down) = (0, 0);
     for line in text.lines() {
@@ -735,6 +803,11 @@ pub(crate) fn bdf(d: &[u8]) -> Option<image::DynamicImage> {
             }
         }
     }
+    sheet(&glyphs, up, down)
+}
+
+/// The sample, in letters made of dots.
+fn sheet(glyphs: &Dots, up: i32, down: i32) -> Option<image::DynamicImage> {
     // A font of symbols has few of these letters: show what it does have.
     let known = |t: &str| {
         t.chars()

@@ -10,6 +10,11 @@ use crate::folder::{extension, is_known};
 /// is one Periscope knows, else what the contents say, else its own again.
 pub(crate) fn of(path: &Path) -> String {
     let own = extension(path);
+    // Creo numbers each saving of a part, after its name.
+    if !own.is_empty() && own.bytes().all(|b| b.is_ascii_digit()) && head(path).starts_with(b"#UGC")
+    {
+        return "prt".to_string();
+    }
     // Compilers also write `.obj`, which is no model.
     if own == "obj" && head(path).contains(&0) {
         return "bin".to_string();
@@ -91,6 +96,20 @@ fn sniff(d: &[u8]) -> Option<&'static str> {
         _ if d.starts_with(b"glTF") => "glb",
         _ if d.starts_with(b"ply\n") || d.starts_with(b"ply\r") => "ply",
         _ if d.starts_with(b"ISO-10303-21") => "step",
+        _ if d.starts_with(b"AT&TFORM") => "djvu",
+        _ if d.starts_with(b"PXR-USDC") => "usdc",
+        _ if d.starts_with(b"LASF") => "las",
+        _ if d.starts_with(b"ASTM-E57") => "e57",
+        _ if d.starts_with(b"Ogawa") => "abc",
+        _ if d.starts_with(b"GCDE") => "bgcode",
+        _ if d.starts_with(b"FWS") || d.starts_with(b"CWS") => "swf",
+        _ if d.starts_with(b"SAI-CANVAS-TYPE0") => "sai2",
+        _ if d.starts_with(b"QC4DC4D6") => "c4d",
+        _ if d.starts_with(b"II\xbc") => "jxr",
+        _ if d.starts_with(b"!BDN") => "pst",
+        _ if d.starts_with(b"ARROW1") => "arrow",
+        _ if d.starts_with(b"PAR1") => "parquet",
+        _ if d.starts_with(b"\xffWPC") && d.get(9) == Some(&0x16) => "wpg",
         _ if d.starts_with(b"wOFF") => "woff",
         [0, 1, 0, 0, 0, ..] => "ttf",
         [b'O', b'T', b'T', b'O', ..] => "otf",

@@ -9,7 +9,8 @@ use crate::bytes::Bytes;
 pub(crate) const EXTENSIONS: &[&str] = &[
     "pcx", "sgi", "rgb", "rgba", "bw", "ras", "sun", "wbmp", "cur", "ani", "icns", "xbm", "xpm",
     "xwd", "pfm", "cin", "dpx", "fits", "fit", "dcm", "miff", "mng", "iff", "lbm", "ilbm", "dds",
-    "ktx", "ktx2", "xcf", "aseprite", "ase", "jp2", "j2k", "j2c", "jpc", "jpf", "jpx",
+    "ktx", "ktx2", "xcf", "aseprite", "ase", "astc", "pvr", "jxr", "wdp", "hdp", "palm", "jp2",
+    "j2k", "j2c", "jpc", "jpf", "jpx",
 ];
 
 /// More than any real picture of these kinds.
@@ -42,6 +43,10 @@ pub(crate) fn read(data: &[u8], format: &str) -> Option<DynamicImage> {
         "iff" | "lbm" | "ilbm" => ilbm(data),
         "dds" => dds(data),
         "ktx" | "ktx2" => ktx(data),
+        "astc" => astc(data),
+        "pvr" => pvr(data),
+        "jxr" | "wdp" | "hdp" => jxr(data),
+        "palm" => palm(data),
         "xcf" => xcf(data),
         "aseprite" | "ase" => aseprite(data),
         _ => jpeg2000(data),
@@ -1242,6 +1247,9 @@ fn dds(d: &[u8]) -> Option<DynamicImage> {
                     76..=78 => Texture::Bc3,
                     79..=81 => Texture::Bc4,
                     82..=84 => Texture::Bc5,
+                    94 | 95 => return blocks(d.get(start..)?, width, height, Blocks::Bc6(false)),
+                    96 => return blocks(d.get(start..)?, width, height, Blocks::Bc6(true)),
+                    97..=99 => return blocks(d.get(start..)?, width, height, Blocks::Bc7),
                     27..=32 => Texture::Plain(4, [0, 1, 2, 3]),
                     87 | 90 | 91 => Texture::Plain(4, [2, 1, 0, 3]),
                     _ => return None,
@@ -1265,10 +1273,420 @@ fn dds(d: &[u8]) -> Option<DynamicImage> {
     texture(d.get(start..)?, width, height, kind)
 }
 
+/// Newer ways of packing, by the number that each kind of file has for them.
+#[derive(Clone, Copy)]
+enum Blocks {
+    Bc6(bool),
+    Bc7,
+    Etc2,
+    Etc2Hole,
+    Etc2Clear,
+    Pvr(bool),
+    Astc(usize, usize),
+}
+
+const ASTC_SIZES: [(usize, usize); 14] = [
+    (4, 4),
+    (5, 4),
+    (5, 5),
+    (6, 5),
+    (6, 6),
+    (8, 5),
+    (8, 6),
+    (8, 8),
+    (10, 5),
+    (10, 6),
+    (10, 8),
+    (10, 10),
+    (12, 10),
+    (12, 12),
+];
+
+fn blocks(d: &[u8], width: usize, height: usize, kind: Blocks) -> Option<DynamicImage> {
+    use texture2ddecoder as t;
+
+    canvas_fits(width, height)?;
+    // Not worth making room for unless the file is long enough.
+    let least = match kind {
+        Blocks::Astc(w, h) => width.div_ceil(w) * height.div_ceil(h) * 16,
+        _ => width * height / 4,
+    };
+    if d.len() < least {
+        return None;
+    }
+    let mut out = vec![0u32; width * height];
+    match kind {
+        Blocks::Bc6(signed) => t::decode_bc6(d, width, height, &mut out, signed),
+        Blocks::Bc7 => t::decode_bc7(d, width, height, &mut out),
+        Blocks::Etc2 => t::decode_etc2_rgb(d, width, height, &mut out),
+        Blocks::Etc2Hole => t::decode_etc2_rgba1(d, width, height, &mut out),
+        Blocks::Etc2Clear => t::decode_etc2_rgba8(d, width, height, &mut out),
+        Blocks::Pvr(two) => {
+            // Its blocks lean on their neighbours, in an order that needs this.
+            let fits = |v: usize| v.is_power_of_two() && v >= 8;
+            if !fits(width) || !fits(height) {
+                return None;
+            }
+            t::decode_pvrtc(d, width, height, &mut out, two)
+        }
+        Blocks::Astc(w, h) => t::decode_astc(d, width, height, w, h, &mut out),
+    }
+    .ok()?;
+    paint(width, height, |x, y| {
+        let [b, g, r, a] = out[y * width + x].to_le_bytes();
+        Some([r, g, b, a])
+    })
+}
+
+fn astc(d: &[u8]) -> Option<DynamicImage> {
+    if d.part(0, 4)? != [0x13, 0xab, 0xa1, 0x5c] || d.u8(6)? != 1 {
+        return None;
+    }
+    let block = (usize::from(d.u8(4)?), usize::from(d.u8(5)?));
+    let size = |at: usize| Some(usize::from(d.le16(at)?) | usize::from(d.u8(at + 2)?) << 16);
+    ASTC_SIZES.contains(&block).then_some(())?;
+    blocks(
+        d.get(16..)?,
+        size(7)?,
+        size(10)?,
+        Blocks::Astc(block.0, block.1),
+    )
+}
+
+fn pvr(d: &[u8]) -> Option<DynamicImage> {
+    // The older kind of header says its own size first.
+    if d.le32(0)? == 52 && d.part(44, 4)? == b"PVR!" {
+        let (height, width) = (d.le32(4)? as usize, d.le32(8)? as usize);
+        let body = d.get(52..)?;
+        return match d.u8(16)? {
+            0x0c | 0x18 => blocks(body, width, height, Blocks::Pvr(true)),
+            0x0d | 0x19 => blocks(body, width, height, Blocks::Pvr(false)),
+            0x05 | 0x12 => texture(body, width, height, Texture::Plain(4, [0, 1, 2, 3])),
+            0x1a => texture(body, width, height, Texture::Plain(4, [2, 1, 0, 3])),
+            0x15 => texture(body, width, height, Texture::Plain(3, [0, 1, 2, 9])),
+            0x20 => texture(body, width, height, Texture::Bc1),
+            0x22 => texture(body, width, height, Texture::Bc2),
+            0x24 => texture(body, width, height, Texture::Bc3),
+            0x36 => texture(body, width, height, Texture::Etc),
+            _ => None,
+        };
+    }
+    if d.part(0, 4)? != b"PVR\x03" {
+        return None;
+    }
+    let (height, width) = (d.le32(24)? as usize, d.le32(28)? as usize);
+    let body = d.get(52usize.checked_add(d.le32(48)? as usize)?..)?;
+    if d.le32(12)? != 0 {
+        // The names of its parts, and then the bits in each.
+        let names = d.part(8, 4)?;
+        let place = |c: u8| names.iter().position(|&n| n == c);
+        let step = names.iter().filter(|&&n| n != 0).count();
+        if d.part(12, 4)?.iter().take(step).any(|&b| b != 8) {
+            return None;
+        }
+        let kind = match (place(b'r'), place(b'g'), place(b'b')) {
+            (Some(r), Some(g), Some(b)) => [r, g, b, place(b'a').unwrap_or(9)],
+            _ => [0, 0, 0, 9],
+        };
+        return texture(body, width, height, Texture::Plain(step, kind));
+    }
+    match d.le32(8)? {
+        n @ 0..=3 => blocks(body, width, height, Blocks::Pvr(n < 2)),
+        6 => texture(body, width, height, Texture::Etc),
+        7 => texture(body, width, height, Texture::Bc1),
+        8 | 9 => texture(body, width, height, Texture::Bc2),
+        10 | 11 => texture(body, width, height, Texture::Bc3),
+        12 => texture(body, width, height, Texture::Bc4),
+        13 => texture(body, width, height, Texture::Bc5),
+        14 => blocks(body, width, height, Blocks::Bc6(false)),
+        15 => blocks(body, width, height, Blocks::Bc7),
+        22 => blocks(body, width, height, Blocks::Etc2),
+        23 => blocks(body, width, height, Blocks::Etc2Clear),
+        24 => blocks(body, width, height, Blocks::Etc2Hole),
+        n @ 27..=40 => {
+            let (w, h) = ASTC_SIZES[n as usize - 27];
+            blocks(body, width, height, Blocks::Astc(w, h))
+        }
+        _ => None,
+    }
+}
+
+/// JPEG XR, which Windows uses for screenshots with a wide range of light.
+fn jxr(d: &[u8]) -> Option<DynamicImage> {
+    use jxr::{ChannelLayout as Layout, ColorFormat, DecodedSamples as Samples, PixelFormat as P};
+
+    let view = jxr::JxrView::parse(d).ok()?;
+    let info = view.info();
+    let (width, height) = (info.width, info.height);
+    canvas_fits(width as usize, height as usize)?;
+    let clear = info.alpha.is_some();
+    let layouts: &[Layout] = match info.primary.color_format {
+        ColorFormat::Luma => &[Layout::LumaAlpha, Layout::Luma],
+        ColorFormat::Cmyk | ColorFormat::CmykDirect | ColorFormat::YuvK => {
+            &[Layout::Cmyka, Layout::Cmyk]
+        }
+        _ => &[
+            Layout::Rgba,
+            Layout::Bgra,
+            Layout::Rgb,
+            Layout::Bgr,
+            Layout::Rgbx,
+            Layout::Bgrx,
+        ],
+    };
+    let mut kinds: Vec<P> = Vec::new();
+    for &l in layouts.iter().filter(|l| l.has_alpha() == clear) {
+        kinds.extend([
+            P::U8(l),
+            P::U16(l),
+            P::F16(l),
+            P::F32(l),
+            P::I16(l),
+            P::I32(l),
+        ]);
+        kinds.push(P::BitPacked(l));
+    }
+    kinds.extend([P::Rgb555, P::Rgb565, P::Rgb101010, P::Rgbe]);
+    // Only the kind that the file holds is accepted, and the rest cost nothing.
+    let mut decoder = view.decoder();
+    let picture = kinds
+        .into_iter()
+        .find_map(|kind| decoder.decode_oriented(&jxr::DecodeRequest::new(kind)).ok())?;
+    let area = picture.decoded_region;
+    let (width, height) = (area.w, area.h);
+    let layout = picture.format.channel_layout();
+    let steps = layout.map_or(1, |l| usize::from(l.channel_count()));
+    let count = width as usize * height as usize;
+    // Everything to parts of one, then to order.
+    type Get<'a> = Box<dyn Fn(usize) -> f32 + 'a>;
+    let mut linear = false;
+    let get: Get = match &picture.samples {
+        Samples::U8(v) => Box::new(|i| f32::from(v[i]) / 255.0),
+        Samples::U16(v) => Box::new(|i| f32::from(v[i]) / 65535.0),
+        Samples::I16(v) => {
+            linear = true;
+            Box::new(|i| f32::from(v[i]) / 8192.0)
+        }
+        Samples::I32(v) => {
+            linear = true;
+            Box::new(|i| v[i] as f32 / 16_777_216.0)
+        }
+        Samples::F16(v) => {
+            linear = true;
+            Box::new(|i| crate::packed::half(v[i]) as f32)
+        }
+        Samples::F32(v) => {
+            linear = true;
+            Box::new(|i| v[i])
+        }
+        Samples::BitPacked(v) => {
+            let line = (width as usize).div_ceil(8);
+            let wide = width as usize;
+            Box::new(move |i| {
+                f32::from(v[i / wide * line + i % wide / 8] >> (7 - i % wide % 8) & 1)
+            })
+        }
+        Samples::Rgb555(_) | Samples::Rgb565(_) | Samples::Rgb101010(_) | Samples::Rgbe(_) => {
+            Box::new(|_| 0.0)
+        }
+    };
+    let words = |i: usize| -> Option<[f32; 4]> {
+        let part = |v: u32, by: u32, bits: u32| {
+            let most = (1 << bits) - 1;
+            (v >> by & most) as f32 / most as f32
+        };
+        Some(match &picture.samples {
+            Samples::Rgb555(v) => {
+                let v = v[i].into();
+                [part(v, 10, 5), part(v, 5, 5), part(v, 0, 5), 1.0]
+            }
+            Samples::Rgb565(v) => {
+                let v = v[i].into();
+                [part(v, 11, 5), part(v, 5, 6), part(v, 0, 5), 1.0]
+            }
+            Samples::Rgb101010(v) => [
+                part(v[i], 20, 10),
+                part(v[i], 10, 10),
+                part(v[i], 0, 10),
+                1.0,
+            ],
+            Samples::Rgbe(v) => {
+                let [r, g, b, e] = v[i].to_le_bytes();
+                let by = (f32::from(e) - 136.0).exp2();
+                [f32::from(r) * by, f32::from(g) * by, f32::from(b) * by, 1.0]
+            }
+            _ => return None,
+        })
+    };
+    linear |= matches!(picture.samples, Samples::Rgbe(_));
+    let mut out: Vec<f32> = Vec::with_capacity(count * 4);
+    for i in 0..count {
+        let c = |n: usize| get(i * steps + n);
+        out.extend(match layout {
+            None => words(i)?,
+            Some(Layout::Luma) => [c(0), c(0), c(0), 1.0],
+            Some(Layout::LumaAlpha) => [c(0), c(0), c(0), c(1)],
+            Some(Layout::Bgr | Layout::Bgrx) => [c(2), c(1), c(0), 1.0],
+            Some(Layout::Bgra) => [c(2), c(1), c(0), c(3)],
+            Some(Layout::Rgba) => [c(0), c(1), c(2), c(3)],
+            Some(Layout::Cmyk | Layout::Cmyka) => {
+                let k = 1.0 - c(3);
+                let alpha = if steps == 5 { c(4) } else { 1.0 };
+                [(1.0 - c(0)) * k, (1.0 - c(1)) * k, (1.0 - c(2)) * k, alpha]
+            }
+            _ => [c(0), c(1), c(2), 1.0],
+        });
+    }
+    if linear {
+        soften(&mut out);
+        return image::Rgba32FImage::from_raw(width, height, out).map(DynamicImage::ImageRgba32F);
+    }
+    let out = out.into_iter().map(|v| (v * 255.0).round() as u8).collect();
+    image::RgbaImage::from_raw(width, height, out).map(DynamicImage::ImageRgba8)
+}
+
+/// Brings light brighter than white back into range, rather than cutting it
+/// off, going by the brightest thing that is more than a few dots.
+fn soften(pixels: &mut [f32]) {
+    let bright = |p: &[f32]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    let mut all: Vec<f32> = pixels
+        .chunks_exact(4)
+        .step_by(7)
+        .map(bright)
+        .filter(|v| v.is_finite())
+        .collect();
+    if all.is_empty() {
+        return;
+    }
+    let at = (all.len() - 1) * 999 / 1000;
+    let most = *all.select_nth_unstable_by(at, f32::total_cmp).1;
+    if most <= 1.05 {
+        return;
+    }
+    for p in pixels.chunks_exact_mut(4) {
+        let l = bright(p).max(0.0);
+        let by = (1.0 + l / (most * most)) / (1.0 + l);
+        p[..3].iter_mut().for_each(|c| *c *= by);
+    }
+}
+
+/// Palm's own bitmaps.
+fn palm(d: &[u8]) -> Option<DynamicImage> {
+    let (width, height) = (usize::from(d.be16(0)?), usize::from(d.be16(2)?));
+    let line = usize::from(d.be16(4)?);
+    let flags = d.be16(6)?;
+    let bits = usize::from(d.u8(8)?.max(1));
+    let hole = (flags & 0x2000 != 0).then_some(d.u8(12)?);
+    room(line, height, 1)?;
+    let mut at = 16;
+    let mut colours: Vec<[u8; 3]> = Vec::new();
+    if flags & 0x4000 != 0 {
+        let count = usize::from(d.be16(at)?);
+        colours = vec![[0; 3]; 256];
+        for c in d.part(at + 2, count * 4)?.chunks_exact(4) {
+            colours[usize::from(c[0])] = [c[1], c[2], c[3]];
+        }
+        at += 2 + count * 4;
+    } else if bits == 8 {
+        // Steps of green, then blue, then red, all from light to dark.
+        let step = |v: usize| 255 - v as u8 * 51;
+        for i in 0..216 {
+            let half = i / 108;
+            let (b, r) = (i / 18 % 6, i / 6 % 3 + half * 3);
+            colours.push([step(b), step(i % 6), step(r)]);
+        }
+        colours.resize(256, [0; 3]);
+    } else if bits < 8 {
+        let most = (1u32 << bits) - 1;
+        colours = (0..=most)
+            .map(|v| [255 - (v * 255 / most) as u8; 3])
+            .collect();
+    } else if bits == 16 {
+        at += 8;
+    }
+    let mut data: Vec<u8> = Vec::new();
+    if flags & 0x8000 != 0 {
+        let how = d.u8(13)?;
+        at += if flags & 0x1000 != 0 { 4 } else { 2 };
+        let want = line * height;
+        while data.len() < want {
+            let n = d.u8(at)?;
+            at += 1;
+            match how {
+                0 => {
+                    // Each bit says whether a byte differs from the one above.
+                    for i in 0..8 {
+                        let x = data.len() % line;
+                        if n >> (7 - i) & 1 == 1 {
+                            data.push(d.u8(at)?);
+                            at += 1;
+                        } else {
+                            data.push(data.len().checked_sub(line).map_or(0, |i| data[i]));
+                        }
+                        if x + 1 == line {
+                            break;
+                        }
+                    }
+                }
+                1 => {
+                    data.resize(data.len() + usize::from(n).max(1), d.u8(at)?);
+                    at += 1;
+                }
+                2 if n < 128 => {
+                    data.extend_from_slice(d.part(at, usize::from(n) + 1)?);
+                    at += usize::from(n) + 1;
+                }
+                2 if n > 128 => {
+                    data.resize(data.len() + 257 - usize::from(n), d.u8(at)?);
+                    at += 1;
+                }
+                2 => {}
+                _ => return None,
+            }
+        }
+    } else {
+        data.extend_from_slice(d.get(at..)?);
+    }
+    paint(width, height, |x, y| {
+        if bits == 16 {
+            let v = data.be16(y * line + x * 2)?;
+            let part = |by: u16, most: u16| ((v >> by & most) * 255 / most) as u8;
+            return Some([
+                part(11, 31),
+                ((v >> 5 & 63) as u32 * 255 / 63) as u8,
+                part(0, 31),
+                255,
+            ]);
+        }
+        let v = data.u8(y * line + x * bits / 8)? >> (8 - bits - x * bits % 8);
+        let v = (u32::from(v) & ((1 << bits) - 1)) as u8;
+        if hole == Some(v) {
+            return Some([0; 4]);
+        }
+        let c = colours.get(usize::from(v))?;
+        Some([c[0], c[1], c[2], 255])
+    })
+}
+
 fn ktx(d: &[u8]) -> Option<DynamicImage> {
     let second = d.part(1, 6)? == b"KTX 20";
     if second {
-        let kind = match d.le32(12)? {
+        let number = d.le32(12)?;
+        let newer = match number {
+            143 => Some(Blocks::Bc6(false)),
+            144 => Some(Blocks::Bc6(true)),
+            145 | 146 => Some(Blocks::Bc7),
+            147 | 148 => Some(Blocks::Etc2),
+            149 | 150 => Some(Blocks::Etc2Hole),
+            151 | 152 => Some(Blocks::Etc2Clear),
+            157..=184 => {
+                let (w, h) = ASTC_SIZES[(number as usize - 157) / 2];
+                Some(Blocks::Astc(w, h))
+            }
+            _ => None,
+        };
+        let kind = match number {
+            _ if newer.is_some() => Texture::Bc1,
             23 | 29 => Texture::Plain(3, [0, 1, 2, 9]),
             37 | 43 => Texture::Plain(4, [0, 1, 2, 3]),
             44 | 50 => Texture::Plain(4, [2, 1, 0, 3]),
@@ -1277,7 +1695,6 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
             137 | 138 => Texture::Bc3,
             139 => Texture::Bc4,
             141 => Texture::Bc5,
-            147 | 148 => Texture::Etc,
             _ => return None,
         };
         let (at, size) = (d.le64(80)? as usize, d.le64(88)? as usize);
@@ -1294,6 +1711,14 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
             }
             _ => return None,
         }
+        if let Some(kind) = newer {
+            return blocks(
+                &data,
+                d.le32(20)? as usize,
+                d.le32(24)?.max(1) as usize,
+                kind,
+            );
+        }
         return texture(
             &data,
             d.le32(20)? as usize,
@@ -1303,13 +1728,33 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
     }
     let big = d.le32(12)? != 0x0403_0201;
     let long = |at: usize| d.n32(at, big);
+    let start = 68usize.checked_add(long(60)? as usize)?;
+    let newer = match long(28)? {
+        0x8e8c | 0x8e8d => Some(Blocks::Bc7),
+        0x8e8e => Some(Blocks::Bc6(true)),
+        0x8e8f => Some(Blocks::Bc6(false)),
+        0x9274 | 0x9275 => Some(Blocks::Etc2),
+        0x9276 | 0x9277 => Some(Blocks::Etc2Hole),
+        0x9278 | 0x9279 => Some(Blocks::Etc2Clear),
+        0x8c01 | 0x8c03 => Some(Blocks::Pvr(true)),
+        0x8c00 | 0x8c02 => Some(Blocks::Pvr(false)),
+        n @ (0x93b0..=0x93bd | 0x93d0..=0x93dd) => {
+            let (w, h) = ASTC_SIZES[(n & 15) as usize];
+            Some(Blocks::Astc(w, h))
+        }
+        _ => None,
+    };
+    if let Some(kind) = newer {
+        let (width, height) = (long(36)? as usize, long(40)?.max(1) as usize);
+        return blocks(d.get(start..)?, width, height, kind);
+    }
     let kind = match (long(16)?, long(28)?) {
         (_, 0x83f0 | 0x83f1 | 0x8c4c | 0x8c4d) => Texture::Bc1,
         (_, 0x83f2 | 0x8c4e) => Texture::Bc2,
         (_, 0x83f3 | 0x8c4f) => Texture::Bc3,
         (_, 0x8dbb) => Texture::Bc4,
         (_, 0x8dbd) => Texture::Bc5,
-        (_, 0x8d64 | 0x9274 | 0x9275) => Texture::Etc,
+        (_, 0x8d64) => Texture::Etc,
         (0x1401, _) => match long(24)? {
             0x1907 => Texture::Plain(3, [0, 1, 2, 9]),
             0x1908 => Texture::Plain(4, [0, 1, 2, 3]),
@@ -1318,7 +1763,6 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
         },
         _ => return None,
     };
-    let start = 68usize.checked_add(long(60)? as usize)?;
     texture(
         d.get(start..)?,
         long(36)? as usize,

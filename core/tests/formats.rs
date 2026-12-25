@@ -314,3 +314,118 @@ fn data_told_in_words() {
         );
     }
 }
+
+/// A PICT with a red box, and a line of text.
+#[test]
+fn pictures_from_old_programs() {
+    let mut pict = vec![0u8; 512];
+    pict.extend([0, 0, 0, 0, 0, 0, 0, 100, 0, 100, 0, 0x11, 2, 0xff, 0x0c, 0]);
+    pict.extend([0u8; 24]);
+    pict.extend([0, 0x1a, 0xff, 0xff, 0, 0, 0, 0]);
+    pict.extend([0, 0x31, 0, 10, 0, 10, 0, 90, 0, 90, 0, 0xff]);
+    assert_eq!(colour("a.pict", &pict, 1000, 1000)[..3], [255, 0, 0]);
+    assert_eq!(colour("a.pict", &pict, 50, 50)[..3], [255, 255, 255]);
+
+    // Flash: one square, a hundred across, in blue.
+    let mut bits = String::new();
+    let mut put = |v: i32, n: usize| {
+        let v = v as u32 & if n == 32 { u32::MAX } else { (1 << n) - 1 };
+        bits.push_str(&format!("{v:0n$b}"));
+    };
+    put(12, 5);
+    for v in [0, 2000, 0, 2000] {
+        put(v, 12);
+    }
+    let rect = pack(&bits);
+    let mut shape = vec![1, 0];
+    shape.extend(&rect);
+    shape.extend([1, 0, 0, 0, 255, 0, 0x10]);
+    let mut bits = String::new();
+    // From the corner, with the first colour, round the four sides.
+    bits.push_str("0001001");
+    for (x, y) in [(2000, 0), (0, 2000), (-2000, 0), (0, -2000)] {
+        bits.push_str("11");
+        bits.push_str("1010");
+        bits.push('1');
+        for v in [x, y] {
+            bits.push_str(&format!("{:012b}", v & 0xfff));
+        }
+    }
+    bits.push_str("000000");
+    shape.extend(pack(&bits));
+    let mut swf = b"FWS\x05\0\0\0\0".to_vec();
+    swf.extend(&rect);
+    swf.extend([0, 12, 1, 0]);
+    swf.extend((2u16 << 6 | 63).to_le_bytes());
+    swf.extend((shape.len() as u32).to_le_bytes());
+    swf.extend(&shape);
+    // Placed by number, at a depth, without being moved; then shown.
+    swf.extend((26u16 << 6 | 6).to_le_bytes());
+    swf.extend([6, 1, 0, 1, 0, 0]);
+    swf.extend([0x40, 0, 0, 0]);
+    let size = swf.len() as u32;
+    swf[4..8].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(colour("a.swf", &swf, 500, 500)[..3], [0, 0, 255]);
+}
+
+/// Bits written as text, to bytes.
+fn pack(bits: &str) -> Vec<u8> {
+    bits.as_bytes()
+        .chunks(8)
+        .map(|c| (0..8).fold(0, |v, i| v << 1 | u8::from(c.get(i) == Some(&b'1'))))
+        .collect()
+}
+
+#[test]
+fn more_data_told_in_words() {
+    let hex = ":0D01000048656C6C6F2C20776F726C642169\n:00000001FF\n";
+    let shown = read("a.hex", hex);
+    assert!(shown.contains("13 bytes"), "{shown}");
+    assert!(shown.contains("Hello, world!"), "{shown}");
+    assert!(!shown.contains("damaged"), "{shown}");
+    // Any other text of that name stays as it is.
+    assert_eq!(read("b.hex", "not code"), "not code");
+
+    let creo = "#UGC:2 PART 997 420 \\\n#-END_OF_UGC_HEADER\n@name 4 10\n3 4 Someone\n\
+        @bounding_box 22 2\n2 22 [2][3]\n$,,\n$4024,4034,403E\n";
+    let creo = creo.replace("$,,", "$0,0,0");
+    let shown = read("a.prt", &creo);
+    assert!(shown.contains("Creo part"), "{shown}");
+    assert!(shown.contains("10.00 × 20.00 × 30.00"), "{shown}");
+    // Creo numbers its files.
+    assert!(read("a.prt.12", &creo).contains("Someone"));
+
+    let parasolid = "**PART1;\nAPPL=Some CAD;\nUSER=unknown;\n**END_OF_HEADER***\n";
+    let shown = read("a.x_b", parasolid);
+    assert!(
+        shown.contains("Some CAD") && !shown.contains("unknown"),
+        "{shown}"
+    );
+
+    let mut pyc = 3650u16.to_le_bytes().to_vec();
+    pyc[0] = 0x20;
+    pyc[1] = 0x0e;
+    pyc.extend(b"\r\n\0\0\0\0\0\0\0\0\0\0\0\0\xfa\x05hello");
+    assert!(read("a.pyc", pyc).contains("hello"));
+}
+
+#[test]
+fn seven_zip_comics_have_pages() {
+    let (_dir, path) = file("a.cb7", include_bytes!("data/comic.cb7"));
+    assert_eq!(kind_of(&path), MediaKind::Image);
+    let scene = Scene::open(&path).unwrap();
+    assert_eq!(scene.pages(), 3);
+    for i in 0..3 {
+        let page = scene.page(i, 1000).unwrap();
+        assert_eq!((page.width, page.height), (8, 4));
+    }
+    assert!(scene.page(3, 1000).is_err());
+}
+
+/// Settings alone are not movements, and once drew a line far off the bed.
+#[test]
+fn printer_settings_are_not_drawn() {
+    let moves = "G1 X10 Y10 Z1 E1\nG1 X20 Y10 E2\nG1 X20 Y20 E3\nG1 X10 Y20 E4\n";
+    let with = format!("M201 X9000 Y9000 Z500 E10000\nM203 X500 Y500\n{moves}");
+    assert_eq!(drawn("a.gcode", moves), drawn("a.gcode", with));
+}

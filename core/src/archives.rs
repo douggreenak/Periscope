@@ -15,7 +15,7 @@ fn bad(why: &str) -> io::Error {
 /// The listing of `path`, or `None` if its format is not an archive.
 pub(crate) fn list(path: &Path, format: &str) -> Option<io::Result<String>> {
     Some(match format {
-        "7z" => seven(path),
+        "7z" | "cb7" => seven(path),
         "rar" | "cbr" => rar(path, &mut Vec::new()),
         "iso" => iso(path),
         "cab" => cab(path),

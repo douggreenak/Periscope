@@ -1,7 +1,9 @@
 //! Files drawn on demand: 3D models, which can be turned, and PDFs, which have
 //! pages. Also the pictures made for fonts and design files.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::decode::{failed, read_capped, Error, Frame, Image};
 use crate::format;
@@ -20,14 +22,26 @@ const LONG: u32 = 2048;
 pub enum Scene {
     Model(Box<ModelScene>),
     Pages(Box<hayro::hayro_syntax::Pdf>),
-    /// A comic: the archive, and the pictures in it in order.
-    Comic(PathBuf, Vec<ComicPage>),
+    /// A comic: the archive, the pictures in it in order, and what has been
+    /// unpacked so far.
+    Comic(PathBuf, Vec<ComicPage>, Box<Mutex<Unpacked>>),
+    Scan(Box<crate::djvu::Book>),
 }
 
 /// Where a page is: a name in a zip, or a place and size in the file itself.
 pub enum ComicPage {
     Named(String),
     Placed(u64, u64),
+    /// By number, in a RAR archive that packs them.
+    Packed(usize),
+    /// By name, in a 7z archive, which can only be read from the start.
+    Seven(String),
+}
+
+#[derive(Default)]
+pub struct Unpacked {
+    rar: Option<rar_reader::Archive<std::io::BufReader<std::fs::File>>>,
+    seven: HashMap<String, Vec<u8>>,
 }
 
 pub struct ModelScene(Mesh);
@@ -36,7 +50,10 @@ impl Scene {
     /// Whether `path` is a model or a document, for [`Scene::open`].
     pub fn is_for(path: &Path) -> bool {
         let format = format::of(path);
-        matches!(format.as_str(), "pdf" | "cbz" | "cbr" | "cbt") || is_model(&format)
+        matches!(
+            format.as_str(),
+            "pdf" | "cbz" | "cbr" | "cbt" | "cb7" | "djvu" | "djv"
+        ) || is_model(&format)
     }
 
     pub fn open(path: &Path) -> Result<Scene, Error> {
@@ -49,8 +66,13 @@ impl Scene {
                 let pdf = hayro::hayro_syntax::Pdf::new(data)
                     .map_err(|_| failed("this PDF is damaged or password-protected"))?;
                 Ok(Scene::Pages(Box::new(pdf)))
-            } else if matches!(format.as_str(), "cbz" | "cbr" | "cbt") {
-                Ok(Scene::Comic(path.to_path_buf(), comic(path, &format)?))
+            } else if matches!(format.as_str(), "cbz" | "cbr" | "cbt" | "cb7") {
+                let pages = comic(path, &format)?;
+                Ok(Scene::Comic(path.to_path_buf(), pages, Box::default()))
+            } else if matches!(format.as_str(), "djvu" | "djv") {
+                let book = crate::djvu::Book::open(read_capped(path, MAX_PDF)?);
+                let book = book.ok_or_else(|| failed("this DjVu file is damaged, or in pieces"))?;
+                Ok(Scene::Scan(Box::new(book)))
             } else {
                 Err(Error::Unsupported)
             }
@@ -63,7 +85,8 @@ impl Scene {
         match self {
             Scene::Model(_) => 0,
             Scene::Pages(pdf) => pdf.pages().len(),
-            Scene::Comic(_, names) => names.len(),
+            Scene::Comic(_, names, _) => names.len(),
+            Scene::Scan(book) => book.pages(),
         }
     }
 
@@ -100,7 +123,11 @@ impl Scene {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page(pdf, index, long)))
                     .unwrap_or_else(|_| Err(failed("the page could not be drawn")))
             }
-            Scene::Comic(path, names) => {
+            Scene::Scan(book) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scanned(book, index, long)
+            }))
+            .unwrap_or_else(|_| Err(failed("the page could not be drawn"))),
+            Scene::Comic(path, names, unpacked) => {
                 let data = match names.get(index).ok_or_else(|| failed("no such page"))? {
                     ComicPage::Named(name) => {
                         let mut archive = open_zip(path)?;
@@ -116,6 +143,7 @@ impl Scene {
                             .map_err(failed)?;
                         data
                     }
+                    page => unpack(path, page, index, unpacked)?,
                 };
                 std::panic::catch_unwind(|| crate::rasters::library(&data))
                     .unwrap_or(None)
@@ -141,9 +169,31 @@ fn comic(path: &Path, format: &str) -> Result<Vec<ComicPage>, Error> {
             .filter_map(Result::ok)
             .map(|n| (n.to_string(), ComicPage::Named(n.into_owned())))
             .collect(),
-        "cbr" => crate::archives::rar_places(path)
-            .into_iter()
-            .map(|(n, at, size)| (n, ComicPage::Placed(at, size)))
+        "cbr" => {
+            // Most comics are not packed further, which reads fastest.
+            let plain: Vec<_> = crate::archives::rar_places(path)
+                .into_iter()
+                .map(|(n, at, size)| (n, ComicPage::Placed(at, size)))
+                .collect();
+            let all = rar(path).map_or(Vec::new(), |rar| {
+                let files = rar.entries().iter().enumerate();
+                files
+                    .filter(|(_, e)| e.is_file() && !e.encrypted)
+                    .map(|(i, e)| (e.name.replace('\\', "/"), ComicPage::Packed(i)))
+                    .collect()
+            });
+            if all.len() > plain.len() {
+                all
+            } else {
+                plain
+            }
+        }
+        "cb7" => sevenz_rust2::Archive::open(path)
+            .map_err(failed)?
+            .files
+            .iter()
+            .filter(|f| !f.is_directory())
+            .map(|f| (f.name().to_string(), ComicPage::Seven(f.name().to_string())))
             .collect(),
         _ => {
             let mut archive = tar::Archive::new(std::fs::File::open(path).map_err(failed)?);
@@ -157,21 +207,102 @@ fn comic(path: &Path, format: &str) -> Result<Vec<ComicPage>, Error> {
                 .collect()
         }
     };
-    pages.retain(|(n, _)| {
-        let end = n.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        let hidden =
-            n.starts_with("__MACOSX") || n.rsplit('/').next().is_some_and(|n| n.starts_with('.'));
-        !hidden
-            && matches!(
-                end.as_str(),
-                "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
-            )
-    });
+    pages.retain(|(n, _)| is_page(n));
     if pages.is_empty() {
         return Err(failed("there are no pictures in it that can be read"));
     }
     pages.sort_by(|a, b| crate::folder::natural_cmp(&a.0, &b.0));
     Ok(pages.into_iter().map(|p| p.1).collect())
+}
+
+fn is_page(name: &str) -> bool {
+    let end = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let last = name.rsplit('/').next().unwrap_or(name);
+    !name.starts_with("__MACOSX")
+        && !last.starts_with('.')
+        && matches!(
+            end.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
+        )
+}
+
+fn rar(path: &Path) -> Option<rar_reader::Archive<std::io::BufReader<std::fs::File>>> {
+    let mut limits = rar_reader::Limits::default();
+    limits.max_entry_size = MAX_PDF;
+    rar_reader::Archive::open_path(path, limits).ok()
+}
+
+/// Whether a RAR archive has pages that only need unpacking.
+pub(crate) fn packed(path: &Path) -> bool {
+    rar(path).is_some_and(|rar| {
+        rar.entries()
+            .iter()
+            .any(|e| e.is_file() && !e.encrypted && is_page(&e.name))
+    })
+}
+
+fn unpack(
+    path: &Path,
+    page: &ComicPage,
+    index: usize,
+    unpacked: &Mutex<Unpacked>,
+) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+
+    /// More than this is not kept, and the last pages are missing.
+    const MAX_KEPT: usize = 2 * 1024 * 1024 * 1024;
+
+    let mut held = unpacked.lock().unwrap_or_else(|e| e.into_inner());
+    let name = match page {
+        ComicPage::Packed(number) => {
+            if held.rar.is_none() {
+                held.rar = rar(path);
+            }
+            let rar = held.rar.as_mut().ok_or_else(|| failed("no archive"))?;
+            return rar.extract_to_vec(*number).map_err(failed);
+        }
+        ComicPage::Seven(name) => name,
+        _ => return Err(failed("no such page")),
+    };
+    if !held.seven.contains_key(name) {
+        let mut archive = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())
+            .map_err(failed)?;
+        let mut kept = 0;
+        archive
+            .for_each_entries(|entry, reader| {
+                if !is_page(entry.name()) {
+                    // What comes after it cannot be reached without reading it.
+                    std::io::copy(reader, &mut std::io::sink())?;
+                    return Ok(true);
+                }
+                let mut data = Vec::new();
+                reader.take(MAX_PDF).read_to_end(&mut data)?;
+                kept += data.len();
+                let wanted = entry.name() == name;
+                held.seven.insert(entry.name().to_string(), data);
+                // The cover, for a small picture of it, needs no more than this.
+                Ok(kept < MAX_KEPT && !(wanted && index == 0))
+            })
+            .map_err(failed)?;
+    }
+    let data = held.seven.get(name).cloned();
+    data.ok_or_else(|| failed("the page could not be unpacked"))
+}
+
+fn scanned(book: &crate::djvu::Book, index: usize, long: u32) -> Result<Image, Error> {
+    let (w, h, pixels) = book
+        .page(index)
+        .ok_or_else(|| failed("the page is damaged"))?;
+    let (w, h) = (w as u32, h as u32);
+    let mut page = image::RgbImage::from_raw(w, h, pixels).ok_or_else(|| failed("no pixels"))?;
+    if w.max(h) > long {
+        let size = |v: u32| (u64::from(v) * u64::from(long) / u64::from(w.max(h))).max(1) as u32;
+        page = image::imageops::thumbnail(&page, size(w), size(h));
+    }
+    Ok(crate::decode::finish(
+        image::DynamicImage::ImageRgb8(page),
+        None,
+    ))
 }
 
 fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image, Error> {
@@ -218,14 +349,28 @@ pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
             let svg = crate::fonts::type1(&d).ok_or_else(|| failed("not a font this can read"))?;
             crate::decode::svg_from(svg.as_bytes(), path)
         }),
-        "bdf" => read_capped(path, MAX_FONT).and_then(|d| {
-            let sample = crate::fonts::bdf(&d).ok_or_else(|| failed("not a font this can read"))?;
+        "bdf" | "fon" | "fnt" => read_capped(path, MAX_FONT).and_then(|d| {
+            let sample = if format::of(path) == "bdf" {
+                crate::fonts::bdf(&d)
+            } else {
+                crate::fonts::fnt(&d)
+            };
+            let sample = sample.ok_or_else(|| failed("not a font this can read"))?;
             Ok(crate::decode::finish(sample, None))
+        }),
+        "swf" | "pict" | "pct" | "wpg" => read_capped(path, MAX_FONT).and_then(|d| {
+            let svg = match format::of(path).as_str() {
+                "swf" => crate::flash::svg(&d),
+                "wpg" => crate::pict::wpg(&d),
+                _ => crate::pict::pict(&d),
+            };
+            let svg = svg.ok_or_else(|| failed("there is nothing in it that can be drawn"))?;
+            crate::decode::svg_from(svg.as_bytes(), path)
         }),
         "wmf" | "emf" | "wmz" | "emz" => {
             read_capped(path, MAX_FONT).and_then(|d| metafile(&d, path))
         }
-        f if matches!(f, "pdf" | "cbz" | "cbr" | "cbt") || is_model(f) => {
+        f if matches!(f, "pdf" | "cbz" | "cbr" | "cbt" | "cb7" | "djvu" | "djv") || is_model(f) => {
             Scene::open(path).and_then(|s| s.page(0, LONG))
         }
         f if previews::EXTENSIONS.contains(&f) => previews::draw(path, f),

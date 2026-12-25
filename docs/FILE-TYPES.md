@@ -1,18 +1,18 @@
 # File types
 
-524 file types and how Periscope 0.6.0 handles each. No list can hold every type there is, but **every file opens**:
+530 file types and how Periscope 0.7.0 handles each. No list can hold every type there is, but **every file opens**:
 one that is not supported, or not listed here, shows as text if it is text and as a hex dump
 otherwise. A file with an unknown extension, or none, is recognised by its contents where possible.
 
 | Status | Meaning | Types |
 |---|---|---|
-| Tested | Opened a file made by other software and it looked or read right | 249 |
-| Lightly tested | Works with small samples made for the test; no file from everyday use tried | 43 |
-| Not tested | Built, but never tried with a file | 49 |
-| Preview only | Shows the picture stored inside the file, not its real contents | 25 |
-| Preview only, not tested | Built to do the same, but never tried with a real file | 20 |
-| Contents only | Shown as the plain text or zip listing it is | 94 |
-| Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 44 |
+| Tested | Opened a file made by other software and it looked or read right | 282 |
+| Lightly tested | Works with small samples made for the test; no file from everyday use tried | 49 |
+| Not tested | Built, but never tried with a file | 51 |
+| Preview only | Shows the picture stored inside the file, not its real contents | 26 |
+| Preview only, not tested | Built to do the same, but never tried with a real file | 21 |
+| Contents only | Shown as the plain text or zip listing it is | 93 |
+| Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 8 |
 
 Unless a note says otherwise, tests were run on Linux. macOS and Windows share the same core, so
 they read the same files, but video, audio, HEIC and AVIF go to each system's own
@@ -34,7 +34,7 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.ico` | Windows icon | Tested |  |
 | `.tif` `.tiff` | TIFF | Tested |  |
 | `.tga` | Targa | Tested |  |
-| `.dds` | DirectDraw surface | Tested | The common compressions; not BC6 and BC7 |
+| `.dds` | DirectDraw surface | Tested | The common compressions; BC6 and BC7 not tested |
 | `.qoi` | Quite OK Image | Tested |  |
 | `.exr` | OpenEXR | Tested |  |
 | `.hdr` | Radiance HDR | Tested |  |
@@ -49,7 +49,7 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.kra` | Krita | Preview only |  |
 | `.ora` | OpenRaster | Preview only, not tested |  |
 | `.j2k` `.j2c` `.jpc` `.jpf` `.jpx` | Other JPEG 2000 | Tested | `.j2k` tested |
-| `.jxr` `.wdp` `.hdp` | JPEG XR | Not supported |  |
+| `.jxr` `.wdp` `.hdp` | JPEG XR | Tested | Every kind of pixel Windows writes, with bright light brought into range; no real HDR screenshot tried |
 | `.bpg` | BPG | Not supported |  |
 | `.pcx` | PC Paintbrush | Tested |  |
 | `.sgi` `.rgb` `.rgba` `.bw` | Silicon Graphics image | Tested |  |
@@ -59,26 +59,28 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.wbmp` | Wireless bitmap | Tested |  |
 | `.cur` `.ani` | Windows cursor | Tested | `.cur` tested; `.ani` shows its first picture |
 | `.icns` | macOS icon | Tested |  |
-| `.pict` `.pct` | Classic Mac picture | Not supported |  |
+| `.pict` `.pct` | Classic Mac picture | Tested | Photos; its shapes and text not tested with real files |
 | `.wmf` `.emf` `.wmz` `.emz` | Windows metafile | Tested | The usual shapes, text and pictures, not every effect |
 | `.pfm` | Portable float map | Tested |  |
 | `.cin` `.dpx` | Film scan | Tested |  |
 | `.fits` `.fit` | Astronomy image | Tested | The first picture |
 | `.dcm` | Medical scan (DICOM) | Tested | The first frame. Not for diagnosis |
-| `.djvu` `.djv` | DjVu scan | Not supported |  |
+| `.djvu` `.djv` | DjVu scan | Tested | As pages; not books split over several files |
 | `.mng` | Multiple-image PNG | Tested | The first picture |
 | `.miff` | ImageMagick | Tested | Unpacked ones only |
-| `.palm` | Palm bitmap | Not supported |  |
-| `.wpg` | WordPerfect graphic | Not supported |  |
+| `.palm` | Palm bitmap | Tested | Only the 16-bit kind tested |
+| `.wpg` | WordPerfect graphic | Tested | Of version 2 and later only the photos |
 | `.iff` `.lbm` `.ilbm` | Amiga picture | Not tested |  |
-| `.ktx` `.ktx2` | Game texture | Not tested | The common compressions |
-| `.pvr` `.astc` | Other game texture | Not supported |  |
+| `.ktx` | Game texture | Tested | The common compressions |
+| `.ktx2` | Game texture, later kind | Not tested | The common compressions |
+| `.pvr` `.astc` | Other game texture | Tested |  |
 | `.xcf` | GIMP | Not tested | Layers are stacked plainly; blend modes and groups are not applied |
 | `.afphoto` `.afdesign` `.afpub` | Affinity | Preview only, not tested |  |
 | `.cdr` | CorelDRAW | Preview only, not tested | Since X4; earlier ones as bytes |
 | `.clip` | Clip Studio Paint | Preview only, not tested |  |
 | `.procreate` | Procreate | Preview only, not tested |  |
-| `.sai` `.sai2` | PaintTool SAI | Not supported |  |
+| `.sai2` | PaintTool SAI 2 | Tested | The finished picture, not the layers |
+| `.sai` | PaintTool SAI 1 | Preview only, not tested |  |
 | `.pdn` | Paint.NET | Preview only, not tested |  |
 | `.pspimage` | PaintShop Pro | Preview only, not tested |  |
 | `.aseprite` `.ase` | Aseprite | Tested | The first frame |
@@ -140,7 +142,7 @@ Played by the system. Tested means a one-second sample played through on Linux w
 | `.m2v` | Bare MPEG-2 video | Not tested |  |
 | `.ogm` | Ogg media | Not tested |  |
 | `.rm` `.rmvb` | RealMedia | Not tested | Needs a system that can play it |
-| `.swf` | Flash animation | Not supported |  |
+| `.swf` | Flash animation | Tested | One still: the fullest frame. It does not play |
 | `.h264` `.264` `.h265` `.265` `.hevc` `.y4m` | Bare video stream | Not tested | Needs a system that can play it |
 
 ## Audio
@@ -186,7 +188,7 @@ Tested on Linux with GStreamer, by playing a sample to its end without listening
 | `.iges` `.igs` | IGES | Tested | Drawn as edges, not solid faces |
 | `.gcode` `.gco` | 3D printer path | Tested |  |
 | `.nc` `.ngc` | Milling path | Lightly tested |  |
-| `.bgcode` | Binary G-code | Not supported | Shows a message |
+| `.bgcode` | Binary G-code | Tested |  |
 | `.f3d` `.f3z` | Fusion | Preview only | Tried with a made-up file only |
 | `.fcstd` | FreeCAD | Preview only | Tested with a real file |
 | `.sldprt` `.sldasm` `.slddrw` | SolidWorks | Preview only | A real 2015-or-later part tested; earlier ones not |
@@ -198,29 +200,29 @@ Tested on Linux with GStreamer, by playing a sample to its end without listening
 | `.3ds` | 3D Studio | Tested | Shape only |
 | `.max` | 3ds Max | Preview only, not tested |  |
 | `.ma` | Maya, text | Contents only | Shown as text |
-| `.mb` | Maya, binary | Not supported |  |
-| `.c4d` | Cinema 4D | Not supported |  |
+| `.mb` | Maya, binary | Not tested | Names of the things in it, not the shape |
+| `.c4d` | Cinema 4D | Preview only |  |
 | `.lwo` | LightWave | Tested | Shape only |
 | `.x3d` `.wrl` `.vrml` | VRML and X3D | Tested | Shape only |
-| `.usd` `.usdc` | Universal Scene Description, binary | Not supported |  |
+| `.usd` `.usdc` | Universal Scene Description, binary | Tested | In its resting pose |
 | `.usda` | Universal Scene Description, text | Tested | Shape only |
-| `.usdz` | Universal Scene Description, packed | Contents only | Listed as a zip |
-| `.abc` | Alembic | Not supported |  |
+| `.usdz` | Universal Scene Description, packed | Lightly tested |  |
+| `.abc` | Alembic | Tested | The usual kind, at its first moment; not the old HDF5 kind |
 | `.3dm` | Rhino | Preview only | Tested with a real file |
 | `.catpart` `.catproduct` `.catdrawing` | CATIA | Preview only, not tested |  |
-| `.prt` `.asm` | Creo and NX | Not supported |  |
+| `.prt` `.asm` | Creo and NX | Tested | Creo: who made it, when and its size, not the shape. NX: a preview if it has one, not tested |
 | `.par` `.psm` | Solid Edge | Preview only, not tested |  |
-| `.jt` | JT | Not supported |  |
+| `.jt` | JT | Tested | Names and parts, not the shape |
 | `.x_t` | Parasolid, text | Contents only | Shown as text |
-| `.x_b` | Parasolid, binary | Not supported |  |
+| `.x_b` | Parasolid, binary | Tested | What made it, not the shape |
 | `.sat` | ACIS, text | Contents only | Shown as text |
-| `.sab` | ACIS, binary | Not supported |  |
+| `.sab` | ACIS, binary | Not tested | What made it and how many faces, not the shape |
 | `.brep` `.brp` | OpenCASCADE | Contents only | Shown as text |
 | `.scad` | OpenSCAD | Contents only | Shown as the code it is |
 | `.ifc` | Building model | Contents only | Shown as text |
 | `.rvt` `.rfa` `.rte` `.rft` | Revit | Preview only | A real family tested |
 | `.las` | Laser scan | Tested | As points |
-| `.laz` `.e57` | Packed laser scan | Not supported |  |
+| `.laz` `.e57` | Packed laser scan | Tested | As points; only small E57 files tried |
 | `.pcd` `.xyz` | Point cloud; molecule | Lightly tested | As points; atoms as balls |
 | `.vox` | MagicaVoxel | Tested | In one colour |
 
@@ -273,11 +275,12 @@ Words are shown without layout, except where pages are drawn.
 | `.fb2` | FictionBook | Tested |  |
 | `.cbz` | Comic, zip | Lightly tested | As pages |
 | `.cbt` | Comic, tar | Lightly tested | As pages |
-| `.cbr` | Comic, RAR | Tested | As pages if stored unpacked, as is common; else listed |
+| `.cbr` | Comic, RAR | Tested | As pages; packed all in one piece the RAR 4 way, only the cover |
+| `.cb7` | Comic, 7z | Tested | As pages |
 | `.eml` | Email | Lightly tested |  |
 | `.msg` | Outlook message | Tested |  |
 | `.mbox` | Mailbox | Contents only | Shown as text |
-| `.pst` `.ost` | Outlook mailbox | Not supported |  |
+| `.pst` `.ost` | Outlook mailbox | Tested | Folders and messages. `.ost` not tested, and not from Outlook 2013 or later |
 | `.wpd` `.wp` `.wp5` `.wp6` | WordPerfect 5 and later | Tested |  |
 | `.wps` | Microsoft Works | Tested | Words not always in order |
 | `.pub` | Publisher | Tested | Words not always in order |
@@ -316,10 +319,10 @@ Any file that is text is shown as text, whatever its extension, up to 1 MB. Ther
 | `.dbf` | dBase | Tested |  |
 | `.parquet` | Big-data table | Tested | Its columns, not its rows |
 | `.avro` | Avro data | Tested | Its description, not its rows |
-| `.orc` `.feather` | Other big-data table | Not supported |  |
+| `.orc` `.feather` `.arrow` | Other big-data table | Tested | Their columns, not their rows |
 | `.hdf5` `.h5` | Scientific data | Tested | Names, shapes and types |
 | `.npy` `.mat` | Numeric arrays | Tested | `.npy` with its values, `.mat` as a list |
-| `.npz` | Numeric arrays | Not supported | `.npz` is listed as a zip |
+| `.npz` | Numeric arrays | Tested | Each array with its first values |
 | `.pkl` | Python pickle | Lightly tested | Its plain values. Nothing in it is run |
 | `.pcap` `.pcapng` | Network capture | Lightly tested | Who sent what to whom, not the contents |
 | `.evtx` | Windows event log | Tested | Numbers and times, not the messages |
@@ -336,7 +339,8 @@ Any file that is text is shown as text, whatever its extension, up to 1 MB. Ther
 | `.eot` | Early web font | Tested | A sample is drawn |
 | `.pfb` `.pfa` | PostScript Type 1 | Tested | A sample is drawn |
 | `.bdf` | Bitmap font | Tested | A sample is drawn |
-| `.fon` `.fnt` | Bitmap font | Not supported |  |
+| `.fon` | Windows bitmap font | Tested | A sample is drawn |
+| `.fnt` | Windows bitmap font, by itself | Not tested |  |
 
 ## Archives and disk images
 
@@ -375,10 +379,11 @@ Archives are listed. Except in comics, files inside cannot be opened or taken ou
 | `.exe` `.dll` `.sys` | Windows program | Tested | What it is, uses and offers |
 | `.so` `.o` `.a` | Unix library | Tested | What it is, uses and offers |
 | `.dylib` | macOS library | Not tested | What it is and uses |
-| `.bin` `.rom` `.hex` | Firmware | Not supported | Intel `.hex` is shown as text |
+| `.hex` `.ihex` `.ihx` `.srec` `.s19` | Firmware, as text | Lightly tested | The bytes it stands for |
+| `.bin` `.rom` | Firmware | Not supported |  |
 | `.class` | Compiled Java | Tested | Fields and methods |
 | `.wasm` | WebAssembly | Not tested | What it needs and offers |
-| `.pyc` | Compiled Python | Not supported |  |
+| `.pyc` | Compiled Python | Tested | Its version, names and words |
 | `.lnk` | Windows shortcut | Tested | Where it leads |
 | `.url` | Web shortcut | Contents only | Shown as text |
 | `.torrent` | Torrent | Lightly tested | Names and sizes |

@@ -3,6 +3,8 @@
 //! ```sh
 //! cargo run --release -p periscope-core --example show -- OUT FILES...
 //! ```
+//!
+//! `PAGE=3` draws the third page, and `LINES=50` shows more of a text.
 
 use std::path::Path;
 
@@ -11,12 +13,21 @@ fn main() {
     let Some((out, files)) = args.split_first() else {
         return eprintln!("usage: show OUT FILES...");
     };
+    let lines = std::env::var("LINES").ok().and_then(|l| l.parse().ok());
+    let lines = lines.unwrap_or(8);
     for file in files {
         let path = Path::new(file);
         let kind = periscope_core::kind_of(path);
         let start = std::time::Instant::now();
         let result = if kind == periscope_core::MediaKind::Image {
-            match periscope_core::decode(path) {
+            let page = std::env::var("PAGE")
+                .ok()
+                .and_then(|p| p.parse::<usize>().ok());
+            let picture = match page {
+                Some(p) => periscope_core::Scene::open(path).and_then(|s| s.page(p - 1, 1600)),
+                None => periscope_core::decode(path),
+            };
+            match picture {
                 Ok(p) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     let target = Path::new(out).join(format!("{name}.png"));
@@ -32,7 +43,7 @@ fn main() {
         } else {
             let text = periscope_core::text(path);
             text.lines()
-                .take(8)
+                .take(lines)
                 .map(|l| l.chars().take(110).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("\n    ")

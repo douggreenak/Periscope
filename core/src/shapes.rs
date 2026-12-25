@@ -22,9 +22,11 @@ pub(crate) fn open(data: &[u8], format: &str) -> Result<Drawing, Error> {
         "lwo" => lightwave(data),
         "wrl" | "vrml" => vrml(data),
         "x3d" => x3d(data),
-        "usda" => usd(data),
+        "usda" | "usdc" | "usd" | "usdz" => crate::packed::any_usd(data),
+        "abc" => crate::packed::alembic(data).unwrap_or_else(|| Err(damaged())),
+        "e57" => crate::packed::e57(data).unwrap_or_else(|| Err(damaged())),
         "vox" => voxels(data),
-        "las" => las(data).unwrap_or_else(|| Err(damaged())),
+        "las" | "laz" => las(data).unwrap_or_else(|| Err(damaged())),
         "pcd" => pcd(data).unwrap_or_else(|| Err(damaged())),
         "xyz" => xyz(data),
         "drl" => drill(data),
@@ -37,7 +39,7 @@ pub(crate) fn open(data: &[u8], format: &str) -> Result<Drawing, Error> {
     }
 }
 
-fn damaged() -> Error {
+pub(crate) fn damaged() -> Error {
     failed("the file is damaged, or of a kind Periscope cannot read")
 }
 
@@ -45,7 +47,7 @@ fn from_xyz(p: &[f64]) -> Point {
     [p[0] as f32, p[1] as f32, p[2] as f32]
 }
 
-fn turn(axis: [f64; 3], angle: f64) -> Matrix {
+pub(crate) fn turn(axis: [f64; 3], angle: f64) -> Matrix {
     let Some([x, y, z]) = crate::models::unit(axis) else {
         return UNMOVED;
     };
@@ -71,13 +73,13 @@ fn turn(axis: [f64; 3], angle: f64) -> Matrix {
     ]
 }
 
-fn moved(p: [f64; 3]) -> Matrix {
+pub(crate) fn moved(p: [f64; 3]) -> Matrix {
     let mut m = UNMOVED;
     m[12..15].copy_from_slice(&p);
     m
 }
 
-fn scaled(s: [f64; 3]) -> Matrix {
+pub(crate) fn scaled(s: [f64; 3]) -> Matrix {
     let mut m = UNMOVED;
     (m[0], m[5], m[10]) = (s[0], s[1], s[2]);
     m
@@ -476,11 +478,11 @@ fn fbx(d: &[u8]) -> Result<Drawing, Error> {
 
 /// A small tree of a whole XML file.
 #[derive(Default)]
-struct Tag {
-    name: String,
+pub(crate) struct Tag {
+    pub name: String,
     attributes: Vec<(String, String)>,
-    text: String,
-    inside: Vec<Tag>,
+    pub text: String,
+    pub inside: Vec<Tag>,
 }
 
 impl Tag {
@@ -500,19 +502,19 @@ impl Tag {
             ..Default::default()
         }
     }
-    fn get(&self, name: &str) -> &str {
+    pub fn get(&self, name: &str) -> &str {
         self.attributes
             .iter()
             .find(|a| a.0 == name)
             .map_or("", |a| &a.1)
     }
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Tag> {
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Tag> {
         self.inside.iter().filter(move |t| t.name == name)
     }
-    fn one(&self, name: &str) -> Option<&Tag> {
+    pub fn one(&self, name: &str) -> Option<&Tag> {
         self.inside.iter().find(|t| t.name == name)
     }
-    fn walk<'a>(&'a self, visit: &mut impl FnMut(&'a Tag)) {
+    pub fn walk<'a>(&'a self, visit: &mut impl FnMut(&'a Tag)) {
         visit(self);
         for t in &self.inside {
             t.walk(visit);
@@ -531,7 +533,7 @@ fn three(text: &str, or: f64) -> [f64; 3] {
     numbers(text).try_into().unwrap_or([or; 3])
 }
 
-fn xml(d: &[u8]) -> Result<Tag, Error> {
+pub(crate) fn xml(d: &[u8]) -> Result<Tag, Error> {
     let mut reader = quick_xml::Reader::from_reader(d);
     reader.config_mut().check_end_names = false;
     let mut stack = vec![Tag::default()];
@@ -1255,7 +1257,7 @@ fn lightwave(d: &[u8]) -> Result<Drawing, Error> {
 
 // ---- USD, as text ----
 
-fn usd(d: &[u8]) -> Result<Drawing, Error> {
+pub(crate) fn usd(d: &[u8]) -> Result<Drawing, Error> {
     let text = String::from_utf8_lossy(d);
     let mut out = Drawing {
         z_up: text.contains("upAxis = \"Z\""),
@@ -1457,7 +1459,7 @@ fn voxels(d: &[u8]) -> Result<Drawing, Error> {
 }
 
 /// Far from zero, single precision loses detail: counts from the first point.
-fn cloud(points: impl Iterator<Item = [f64; 3]>) -> Result<Drawing, Error> {
+pub(crate) fn cloud(points: impl Iterator<Item = [f64; 3]>) -> Result<Drawing, Error> {
     let mut origin = None;
     let mut near = Vec::new();
     for p in points {
@@ -1483,7 +1485,7 @@ fn las(d: &[u8]) -> Option<Result<Drawing, Error>> {
         return None;
     }
     if d.u8(104)? & 0x80 != 0 {
-        return Some(Err(failed("compressed laser scans cannot be drawn")));
+        return crate::packed::laz(d);
     }
     let start = d.le32(96)? as usize;
     let step = usize::from(d.le16(105)?).max(12);

@@ -39,7 +39,11 @@ G-code, PLY and glTF, more archives, and older documents, mail and databases.
 pictures, FBX and other models, maps, circuit boards, comics, Kindle books, programs, data files
 and more. [docs/FILE-TYPES.md](docs/FILE-TYPES.md) says how well each works.
 
-Not yet: DjVu, BPG, JPEG XR, binary USD, Alembic, Outlook mailboxes and Flash; copy, move and new folder; shaded faces for STEP and IGES; colours and textures on
+0.7 added most of the rest: JPEG XR, DjVu, SAI, Flash stills, PICT, packed laser scans, binary
+USD, Alembic, packed comics, Outlook mailboxes and more.
+
+Not yet: BPG, QuarkXPress and cinema cameras' raw video; the shapes in JT, Creo, NX, Parasolid,
+ACIS and binary Maya files; copy, move and new folder; shaded faces for STEP and IGES; colours and textures on
 models; text in DXF drawings; the geometry inside DWG, Fusion, SolidWorks and other closed
 formats.
 

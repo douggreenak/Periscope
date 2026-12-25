@@ -20,7 +20,7 @@ const PHOTO_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "bmp", "dib", "ico", "webp", "tif", "tiff",
     "tga", "dds", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "ff", "svg", "svgz",
     // handed to the operating system's decoders
-    "heic", "heif", "hif", "avif", "jxl", "jp2", "psd", "psb", // camera RAW
+    "heic", "heif", "hif", "avif", "jxl", "jp2", "psd", "psb", "sai", "sai2", // camera RAW
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f", "gpr",
     "fff",
@@ -29,7 +29,8 @@ const PHOTO_EXTENSIONS: &[&str] = &[
 /// Drawn by the core, but not photographs.
 const DRAWN_EXTENSIONS: &[&str] = &[
     "stl", "obj", "3mf", "pdf", "ttf", "otf", "ttc", "woff", "woff2", "eot", "pfb", "pfa", "bdf",
-    "wmf", "emf", "wmz", "emz", "cbz", "cbr", "cbt",
+    "fon", "fnt", "swf", "pict", "pct", "wpg", "wmf", "emf", "wmz", "emz", "cbz", "cbr", "cbt",
+    "cb7", "djvu", "djv",
 ];
 
 /// Read as text or listed. Named here so that they are not opened to find out.
@@ -90,8 +91,8 @@ fn kind_of_name(path: &Path) -> MediaKind {
             None => MediaKind::Text,
         };
     }
-    // Pages packed the RAR way cannot be read: the archive is listed.
-    if ext == "cbr" && crate::archives::rar_places(path).is_empty() {
+    // One with no pages that can be read, as when it is locked, is listed.
+    if ext == "cbr" && crate::archives::rar_places(path).is_empty() && !crate::scene::packed(path) {
         return MediaKind::Text;
     }
     if crate::models::EXTENSIONS.contains(&ext) || crate::rasters::EXTENSIONS.contains(&ext) {

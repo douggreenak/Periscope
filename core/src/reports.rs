@@ -13,7 +13,8 @@ pub(crate) const EXTENSIONS: &[&str] = &[
     "exe", "dll", "sys", "so", "o", "dylib", "class", "wasm", "lnk", "torrent", "plist", "dbf",
     "npy", "mat", "parquet", "avro", "hdf5", "h5", "pcap", "pcapng", "mid", "midi", "mod", "xm",
     "it", "s3m", "mdb", "accdb", "pkl", "img", "vhd", "vhdx", "vmdk", "vdi", "qcow2", "dmg",
-    "evtx",
+    "evtx", "pst", "ost", "feather", "arrow", "orc", "npz", "pyc", "jt", "x_b", "prt", "asm",
+    "sab", "mb", "hex", "ihex", "ihx", "srec", "s19",
 ];
 
 /// The report on `path`, or `None` if its format is not one of these or the
@@ -27,6 +28,9 @@ pub(crate) fn read(path: &Path, format: &str) -> Option<String> {
         "img" | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2" | "dmg"
     ) {
         return disk(path, format);
+    }
+    if matches!(format, "pst" | "ost") {
+        return crate::mailbox::read(path);
     }
     let mut data = Vec::new();
     File::open(path)
@@ -45,6 +49,16 @@ pub(crate) fn read(path: &Path, format: &str) -> Option<String> {
         "plist" => plist(d),
         "dbf" => dbf(d),
         "npy" => npy(d),
+        "npz" => arrays(d),
+        "feather" | "arrow" => arrow(d),
+        "orc" => orc(d),
+        "pyc" => python(d),
+        "jt" => crate::parts::jt(d),
+        "x_b" => crate::parts::parasolid(d),
+        "prt" | "asm" => crate::parts::creo(d),
+        "sab" => crate::parts::acis(d),
+        "mb" => crate::parts::maya(d),
+        "hex" | "ihex" | "ihx" | "srec" | "s19" => crate::parts::firmware(d),
         "mat" => mat(d),
         "parquet" => parquet(d),
         "avro" => avro(d),
@@ -822,7 +836,7 @@ fn plist(d: &[u8]) -> Option<String> {
 }
 
 /// A moment, counted in seconds from 1970, as a date and time.
-fn date(seconds: i64) -> String {
+pub(crate) fn date(seconds: i64) -> String {
     let days = seconds.div_euclid(86400);
     let time = seconds.rem_euclid(86400);
     let z = days + 719_468;
@@ -2003,4 +2017,459 @@ fn file_system(read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>, at: u64) ->
     } else {
         "unknown"
     }
+}
+
+// ---- Arrow, Feather and ORC ----
+
+/// A table in Google's FlatBuffers, whose fields are found through a list.
+#[derive(Clone, Copy)]
+struct Flat<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Flat<'a> {
+    fn root(d: &'a [u8]) -> Option<Flat<'a>> {
+        Some(Flat {
+            d,
+            at: d.le32(0)? as usize,
+        })
+    }
+    fn field(&self, n: usize) -> Option<usize> {
+        let list = (self.at as i64 - i64::from(self.d.le32(self.at)? as i32)) as usize;
+        if 4 + n * 2 >= usize::from(self.d.le16(list)?) {
+            return None;
+        }
+        let by = usize::from(self.d.le16(list + 4 + n * 2)?);
+        (by > 0).then_some(self.at + by)
+    }
+    fn follow(&self, at: usize) -> Option<usize> {
+        at.checked_add(self.d.le32(at)? as usize)
+    }
+    fn table(&self, n: usize) -> Option<Flat<'a>> {
+        let at = self.follow(self.field(n)?)?;
+        Some(Flat { d: self.d, at })
+    }
+    fn text(&self, n: usize) -> Option<String> {
+        let at = self.follow(self.field(n)?)?;
+        let size = self.d.le32(at)? as usize;
+        Some(String::from_utf8_lossy(self.d.part(at + 4, size)?).into_owned())
+    }
+    fn byte(&self, n: usize) -> u8 {
+        self.field(n).and_then(|at| self.d.u8(at)).unwrap_or(0)
+    }
+    /// Where the items of a list start, and how many there are.
+    fn list(&self, n: usize) -> Option<(usize, usize)> {
+        let at = self.follow(self.field(n)?)?;
+        Some((at + 4, (self.d.le32(at)? as usize).min(self.d.len() / 4)))
+    }
+    fn tables(&self, n: usize) -> impl Iterator<Item = Flat<'a>> + '_ {
+        let (at, count) = self.list(n).unwrap_or((0, 0));
+        (0..count).filter_map(move |i| {
+            let at = self.follow(at + i * 4)?;
+            Some(Flat { d: self.d, at })
+        })
+    }
+}
+
+fn arrow(d: &[u8]) -> Option<String> {
+    if d.starts_with(b"FEA1") {
+        let size = d.le32(d.len().checked_sub(8)?)? as usize;
+        let root = Flat::root(d.part(d.len().checked_sub(8 + size)?, size)?)?;
+        let rows = root.field(1).and_then(|at| root.d.le64(at)).unwrap_or(0);
+        let mut out = format!("Feather table of {rows} rows\n\nColumns\n");
+        const KINDS: [&str; 17] = [
+            "true/false",
+            "int8",
+            "int16",
+            "int32",
+            "int64",
+            "uint8",
+            "uint16",
+            "uint32",
+            "uint64",
+            "float",
+            "double",
+            "text",
+            "data",
+            "category",
+            "time stamp",
+            "date",
+            "time",
+        ];
+        for c in root.tables(2) {
+            let kind = c.table(1).map_or(0, |v| v.byte(0));
+            let kind = KINDS.get(usize::from(kind)).unwrap_or(&"");
+            let _ = writeln!(out, "  {:<40}{kind}", c.text(0).unwrap_or_default());
+        }
+        return Some(out);
+    }
+    if !d.starts_with(b"ARROW1") || !d.ends_with(b"ARROW1") {
+        return None;
+    }
+    let size = d.le32(d.len().checked_sub(10)?)? as usize;
+    let foot = Flat::root(d.part(d.len().checked_sub(10 + size)?, size)?)?;
+    let mut rows = 0u64;
+    if let Some((at, count)) = foot.list(3) {
+        for i in 0..count {
+            // Each piece of the table says how long it is.
+            let one = || {
+                let from = usize::try_from(foot.d.le64(at + i * 24)?).ok()?;
+                let skip = if d.le32(from)? == u32::MAX { 8 } else { 4 };
+                let piece = Flat::root(d.get(from + skip..)?)?.table(2)?;
+                piece.d.le64(piece.field(0)?)
+            };
+            rows = rows.saturating_add(one().unwrap_or(0));
+        }
+    }
+    let mut out = format!("Arrow table of {rows} rows\n\nColumns\n");
+    for f in foot.table(1)?.tables(1) {
+        arrow_field(f, 1, &mut out);
+    }
+    Some(out)
+}
+
+fn arrow_field(f: Flat, depth: usize, out: &mut String) {
+    if depth > 20 || out.len() > MAX_TEXT {
+        return;
+    }
+    let detail = |n: usize| {
+        let t = f.table(3)?;
+        t.d.le32(t.field(n)?)
+    };
+    let kind = match f.byte(2) {
+        1 => "null".into(),
+        2 => {
+            let signed = f.table(3).is_some_and(|t| t.byte(1) != 0);
+            format!(
+                "{}int{}",
+                if signed { "" } else { "u" },
+                detail(0).unwrap_or(0)
+            )
+        }
+        3 => ["half float", "float", "double"]
+            [usize::from(f.table(3).map_or(0, |t| t.byte(0))).min(2)]
+        .into(),
+        n => {
+            const KINDS: [&str; 19] = [
+                "data",
+                "text",
+                "true/false",
+                "decimal",
+                "date",
+                "time",
+                "time stamp",
+                "interval",
+                "list",
+                "group",
+                "union",
+                "fixed-size data",
+                "fixed-size list",
+                "map",
+                "duration",
+                "large data",
+                "large text",
+                "large list",
+                "",
+            ];
+            KINDS[(usize::from(n).wrapping_sub(4)).min(18)].to_string()
+        }
+    };
+    let name = format!("{}{}", "  ".repeat(depth), f.text(0).unwrap_or_default());
+    let _ = writeln!(out, "{name:<42}{kind}");
+    for c in f.tables(5) {
+        arrow_field(c, depth + 1, out);
+    }
+}
+
+/// Google's Protocol Buffers: numbered fields, each a number or a run of bytes.
+fn protocol(d: &[u8]) -> Vec<(u64, u64, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(key) = variable(d, &mut at) {
+        let one = match key & 7 {
+            0 => variable(d, &mut at).map(|v| (v, &[][..])),
+            1 => {
+                at += 8;
+                d.le64(at - 8).map(|v| (v, &[][..]))
+            }
+            2 => variable(d, &mut at).and_then(|n| {
+                let from = at;
+                at = at.checked_add(usize::try_from(n).ok()?)?;
+                Some((n, d.get(from..at)?))
+            }),
+            5 => {
+                at += 4;
+                d.le32(at - 4).map(|v| (v.into(), &[][..]))
+            }
+            _ => None,
+        };
+        let Some((v, body)) = one else { break };
+        out.push((key >> 3, v, body));
+    }
+    out
+}
+
+fn variable(d: &[u8], at: &mut usize) -> Option<u64> {
+    let mut v = 0;
+    for i in 0..10 {
+        let b = d.u8(*at)?;
+        *at += 1;
+        v |= u64::from(b & 127) << (7 * i).min(63);
+        if b < 128 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn snappy(d: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 0;
+    let size = usize::try_from(variable(d, &mut at)?).ok()?;
+    let mut out: Vec<u8> = Vec::new();
+    while out.len() < size && size < 1 << 28 {
+        let Some(tag) = d.u8(at) else { break };
+        at += 1;
+        let high = usize::from(tag >> 2);
+        let (back, count) = match tag & 3 {
+            0 => {
+                let mut n = high;
+                if n >= 60 {
+                    let more = n - 59;
+                    n = d
+                        .part(at, more)?
+                        .iter()
+                        .rev()
+                        .fold(0, |v, &b| v << 8 | usize::from(b));
+                    at += more;
+                }
+                out.extend_from_slice(d.part(at, n + 1)?);
+                at += n + 1;
+                continue;
+            }
+            1 => {
+                at += 1;
+                (
+                    (high >> 3) << 8 | usize::from(d.u8(at - 1)?),
+                    (high & 7) + 4,
+                )
+            }
+            2 => {
+                at += 2;
+                (d.le16(at - 2)?.into(), high + 1)
+            }
+            _ => {
+                at += 4;
+                (d.le32(at - 4)? as usize, high + 1)
+            }
+        };
+        let from = out.len().checked_sub(back).filter(|_| back > 0)?;
+        for i in 0..count {
+            out.push(out[from + i]);
+        }
+    }
+    Some(out)
+}
+
+fn orc(d: &[u8]) -> Option<String> {
+    if !d.starts_with(b"ORC") {
+        return None;
+    }
+    let size = usize::from(*d.last()?);
+    let end = d.len().checked_sub(1 + size)?;
+    let post = protocol(d.part(end, size)?);
+    let number = |list: &[(u64, u64, &[u8])], n: u64| list.iter().find(|f| f.0 == n).map(|f| f.1);
+    let length = usize::try_from(number(&post, 1)?).ok()?;
+    let packing = number(&post, 2).unwrap_or(0);
+    let packed = d.part(end.checked_sub(length)?, length)?;
+    let mut foot = Vec::new();
+    if packing == 0 {
+        foot.extend_from_slice(packed);
+    } else {
+        let mut at = 0;
+        while let Some(b) = packed.part(at, 3) {
+            let head = usize::from(b[0]) | usize::from(b[1]) << 8 | usize::from(b[2]) << 16;
+            let body = packed.part(at + 3, head >> 1)?;
+            at += 3 + body.len();
+            if head & 1 == 1 {
+                foot.extend_from_slice(body);
+                continue;
+            }
+            let limit = 1 << 26;
+            match packing {
+                1 => {
+                    flate2::read::DeflateDecoder::new(body)
+                        .take(limit)
+                        .read_to_end(&mut foot)
+                        .ok()?;
+                }
+                2 => foot.extend(snappy(body)?),
+                4 => crate::packages::lz4_block(body, &mut foot, limit as usize)?,
+                5 => {
+                    ruzstd::decoding::StreamingDecoder::new(body)
+                        .ok()?
+                        .take(limit)
+                        .read_to_end(&mut foot)
+                        .ok()?;
+                }
+                _ => return Some("ORC table, packed in a way Periscope cannot read".into()),
+            }
+        }
+    }
+    let foot = protocol(&foot);
+    let mut out = format!(
+        "ORC table of {} rows\n\nColumns\n",
+        number(&foot, 6).unwrap_or(0)
+    );
+    const KINDS: [&str; 19] = [
+        "true/false",
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "float",
+        "double",
+        "text",
+        "data",
+        "time stamp",
+        "list",
+        "map",
+        "group",
+        "union",
+        "decimal",
+        "date",
+        "text",
+        "text",
+        "time stamp",
+    ];
+    let types: Vec<_> = foot
+        .iter()
+        .filter(|f| f.0 == 4)
+        .map(|f| protocol(f.2))
+        .collect();
+    // The first holds the others, which it names; so do groups within it.
+    let mut todo = vec![(0usize, String::new(), 0usize)];
+    let mut met = 0;
+    while let Some((i, name, depth)) = todo.pop() {
+        met += 1;
+        let Some(t) = types.get(i).filter(|_| met <= types.len()) else {
+            continue;
+        };
+        let kind = number(t, 1).unwrap_or(0) as usize;
+        // The whole is nearly always a group; if not, it is the only column.
+        if i > 0 || kind != 12 {
+            let name = format!("{}{name}", "  ".repeat(depth.max(1)));
+            let _ = writeln!(out, "{name:<42}{}", KINDS.get(kind).unwrap_or(&""));
+        }
+        let mut names = t.iter().filter(|f| f.0 == 3);
+        let mut inside = Vec::new();
+        for f in t.iter().filter(|f| f.0 == 2) {
+            // Several in one run, or one at a time.
+            let mut at = 0;
+            let mut numbers = Vec::new();
+            while let Some(v) = variable(f.2, &mut at) {
+                numbers.push(v);
+            }
+            if f.2.is_empty() {
+                numbers.push(f.1);
+            }
+            for n in numbers {
+                let name = names
+                    .next()
+                    .map(|f| String::from_utf8_lossy(f.2).into_owned());
+                inside.push((
+                    n as usize,
+                    name.unwrap_or_else(|| "(items)".into()),
+                    depth + 1,
+                ));
+            }
+        }
+        todo.extend(inside.into_iter().rev());
+    }
+    Some(out)
+}
+
+// ---- Python ----
+
+fn arrays(d: &[u8]) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(d)).ok()?;
+    let mut out = format!("NumPy arrays, {} of them\n", zip.len());
+    for i in 0..zip.len().min(2000) {
+        let mut file = zip.by_index(i).ok()?;
+        let name = file.name().ok()?.trim_end_matches(".npy").to_string();
+        let mut data = Vec::new();
+        file.by_ref().take(64 * 1024).read_to_end(&mut data).ok()?;
+        let report = npy(&data).unwrap_or_default();
+        let mut lines = report.lines().skip(1);
+        let kind = lines.next().unwrap_or("");
+        let shape = lines.next().unwrap_or("");
+        let _ = writeln!(out, "\n{name}\n  {kind}\n  {shape}");
+        for line in lines.skip(1).take(8) {
+            let line: String = line.chars().take(200).collect();
+            let _ = writeln!(out, "  {line}");
+        }
+    }
+    Some(out)
+}
+
+fn python(d: &[u8]) -> Option<String> {
+    if d.part(2, 2)? != b"\r\n" {
+        return None;
+    }
+    let version = match d.le16(0)? {
+        62_211 => "2.7",
+        3390..=3399 => "3.7",
+        3400..=3419 => "3.8",
+        3420..=3429 => "3.9",
+        3430..=3449 => "3.10",
+        3450..=3499 => "3.11",
+        3500..=3549 => "3.12",
+        3550..=3599 => "3.13",
+        3600..=3649 => "3.14",
+        3000..=3389 => "3, before 3.7",
+        _ => return None,
+    };
+    let mut out = format!("Compiled Python, for version {version}\n");
+    if d.le16(0)? >= 3390 && d.le32(4)? == 0 {
+        let _ = writeln!(
+            out,
+            "Source from {}, {} bytes",
+            date(d.le32(8)?.into()),
+            d.le32(12)?
+        );
+    }
+    // Names and words are kept with their size in front of them.
+    let mut seen = std::collections::HashSet::new();
+    let mut words = Vec::new();
+    let mut at = 8;
+    while at < d.len() && words.len() < 5000 {
+        let (head, size) = match d[at] & 0x7f {
+            b'z' | b'Z' => (2, d.u8(at + 1).map(usize::from)),
+            b's' | b'u' | b'a' | b'A' | b't' => (5, d.le32(at + 1).map(|v| v as usize)),
+            _ => (0, None),
+        };
+        let text = size
+            .filter(|&n| n > 0)
+            .and_then(|n| std::str::from_utf8(d.part(at + head, n)?).ok())
+            .filter(|t| {
+                !t.chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+            });
+        let Some(text) = text else {
+            at += 1;
+            continue;
+        };
+        at += head + text.len();
+        if seen.insert(text) {
+            words.push(text);
+        }
+    }
+    if let Some(from) = words.iter().find(|w| w.ends_with(".py")) {
+        let _ = writeln!(out, "Made from {from}");
+    }
+    out.push_str("\nNames and words in it\n");
+    for w in words {
+        let _ = writeln!(out, "  {}", w.trim_end().replace('\n', "\n  "));
+    }
+    Some(out)
 }

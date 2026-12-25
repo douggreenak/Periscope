@@ -47,7 +47,7 @@ shared Rust core (`core/`).
 |---|---|---|---|
 | JPEG, PNG, GIF, WebP, BMP, TIFF, SVG and others the core reads | yes | yes | yes |
 | AVIF | yes | yes | yes |
-| JPEG XL, Photoshop (flattened) | yes | yes | yes |
+| JPEG XL, JPEG XR, Photoshop and SAI 2 (flattened) | yes | yes | yes |
 | HEIC | yes | yes | needs codecs from the Microsoft Store |
 | Camera RAW | yes | yes | yes |
 | MP4 | yes | yes | yes |
@@ -57,29 +57,32 @@ And everything else:
 
 | Files | What you see |
 |---|---|
-| STL, OBJ, 3MF, PLY, OFF, AMF, glTF, GLB, FBX, Collada, 3DS, LWO, VRML, X3D, USDA, VOX | The model, shaded in one colour. Drag to turn, scroll to zoom |
+| STL, OBJ, 3MF, PLY, OFF, AMF, glTF, GLB, FBX, Collada, 3DS, LWO, VRML, X3D, USD, Alembic, VOX | The model, shaded in one colour. Drag to turn, scroll to zoom |
 | STEP, IGES | The model's edges, as lines, with assemblies put together |
 | DXF | The drawing in one colour, without its text and dimensions |
 | G-code | The path of the nozzle or cutter |
-| LAS, PCD, XYZ | The points of a scan; molecules as balls |
+| LAS, LAZ, E57, PCD, XYZ | The points of a scan; molecules as balls |
 | Shapefile, GeoJSON, KML, GPX | The outlines and tracks, without a map behind |
 | Gerber, drill files, HPGL, MicroStation 7 | The board or plot, as drawn |
 | DICOM, FITS, DPX, Cineon | The picture. Not for diagnosis |
-| DWG, DWF, SolidWorks, Inventor, Fusion (F3D), Revit, Rhino, CATIA, Solid Edge, FreeCAD, SketchUp, 3ds Max, Blender | The preview picture stored in the file, if there is one |
+| Flash (SWF), PICT, WordPerfect graphics | One still |
+| DWG, DWF, SolidWorks, Inventor, Fusion (F3D), Revit, Rhino, CATIA, Solid Edge, FreeCAD, SketchUp, 3ds Max, Cinema 4D, Blender | The preview picture stored in the file, if there is one |
 | EPS, Krita, OpenRaster, Sketch, Affinity, CorelDRAW, InDesign, Figma, XD, Pages, Numbers, Keynote | The same |
-| PDF, Illustrator, comics (CBZ, CBR, CBT) | Its pages |
-| TTF, OTF, TTC, WOFF, WOFF2, EOT, Type 1, BDF | A sample of the font |
+| PDF, Illustrator, DjVu, comics (CBZ, CBR, CB7, CBT) | Its pages |
+| TTF, OTF, TTC, WOFF, WOFF2, EOT, Type 1, BDF, FON | A sample of the font |
 | Audio | A player |
 | Text and code | The text, up to the first 1 MB |
 | Word, Excel, PowerPoint (old and new), OpenDocument, WordPerfect, Works, Publisher, Visio, OneNote, InDesign IDML, XPS, RTF, EPUB, Kindle, FictionBook | The words, without layout |
 | EML, MSG | The message and the names of its attachments |
+| PST, OST | An Outlook mailbox's folders and messages |
 | SQLite, dBase | Its tables and rows |
-| Access, Parquet, Avro, HDF5, NumPy, MATLAB | What tables, columns or arrays are in it |
+| Access, Parquet, ORC, Arrow, Feather, Avro, HDF5, NumPy, MATLAB | What tables, columns or arrays are in it |
 | EXE, DLL, SO, DYLIB, Java, WebAssembly | What it is, what it uses and what it offers |
 | PCAP, EVTX, MIDI, torrents, shortcuts, binary PLIST | What is in it, in words |
 | ZIP, 7z, RAR, TAR, ISO, CAB, DEB, RPM, CPIO, LZH, ARJ, ACE, ZOO, StuffIt, MSI, Snap, AppImage | A list of what is inside |
 | GZ, BZ2, XZ, ZST, LZ, LZMA, LZ4, Z, BR | What is inside, or a list if that is a TAR |
 | Disk images (DMG, IMG, VHD, VMDK, VDI, QCOW2) | Their size and partitions |
+| JT, Creo, Parasolid, Maya | What can be told of them: names, sizes, who made them |
 | Folders | A way in |
 | Anything else | Its first 32 KB, as text or a hex dump |
 

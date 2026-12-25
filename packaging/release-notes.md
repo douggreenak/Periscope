@@ -1,5 +1,16 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 0.7
+
+- **JPEG XR**, which Windows uses for HDR screenshots, **DjVu** books, **PaintTool SAI** drawings,
+  classic Mac pictures, WordPerfect graphics and Flash files, which show as a still.
+- **Laser scans and scenes**: LAZ, E57, Alembic, binary USD and USDZ. Binary G-code too.
+- **Comics** packed as 7z, or as RAR with compression.
+- **Outlook mailboxes** show their folders and messages.
+- Cinema 4D previews, and what can be told of JT, Creo, Parasolid and Maya files.
+- More game textures: ASTC, PVR, ETC2, BC6 and BC7.
+- G-code no longer draws the printer's settings as if they were movements.
+
 ## New in 0.6
 
 - **More pictures**: JPEG 2000 on every system, DICOM scans, FITS, DPX, PCX, SGI, XPM, icons and

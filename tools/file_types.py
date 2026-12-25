@@ -28,7 +28,7 @@ dib|Windows bitmap under another name|N|Ones that really lack the file header fa
 ico|Windows icon|T
 tif tiff|TIFF|T
 tga|Targa|T
-dds|DirectDraw surface|T|The common compressions; not BC6 and BC7
+dds|DirectDraw surface|T|The common compressions; BC6 and BC7 not tested
 qoi|Quite OK Image|T
 exr|OpenEXR|T
 hdr|Radiance HDR|T
@@ -43,7 +43,7 @@ psd psb|Photoshop|T|The flattened picture, not the layers
 kra|Krita|P
 ora|OpenRaster|Q
 j2k j2c jpc jpf jpx|Other JPEG 2000|T|`.j2k` tested
-jxr wdp hdp|JPEG XR|X
+jxr wdp hdp|JPEG XR|T|Every kind of pixel Windows writes, with bright light brought into range; no real HDR screenshot tried
 bpg|BPG|X
 pcx|PC Paintbrush|T
 sgi rgb rgba bw|Silicon Graphics image|T
@@ -53,26 +53,28 @@ xwd|X11 window dump|T
 wbmp|Wireless bitmap|T
 cur ani|Windows cursor|T|`.cur` tested; `.ani` shows its first picture
 icns|macOS icon|T
-pict pct|Classic Mac picture|X
+pict pct|Classic Mac picture|T|Photos; its shapes and text not tested with real files
 wmf emf wmz emz|Windows metafile|T|The usual shapes, text and pictures, not every effect
 pfm|Portable float map|T
 cin dpx|Film scan|T
 fits fit|Astronomy image|T|The first picture
 dcm|Medical scan (DICOM)|T|The first frame. Not for diagnosis
-djvu djv|DjVu scan|X
+djvu djv|DjVu scan|T|As pages; not books split over several files
 mng|Multiple-image PNG|T|The first picture
 miff|ImageMagick|T|Unpacked ones only
-palm|Palm bitmap|X
-wpg|WordPerfect graphic|X
+palm|Palm bitmap|T|Only the 16-bit kind tested
+wpg|WordPerfect graphic|T|Of version 2 and later only the photos
 iff lbm ilbm|Amiga picture|N
-ktx ktx2|Game texture|N|The common compressions
-pvr astc|Other game texture|X
+ktx|Game texture|T|The common compressions
+ktx2|Game texture, later kind|N|The common compressions
+pvr astc|Other game texture|T
 xcf|GIMP|N|Layers are stacked plainly; blend modes and groups are not applied
 afphoto afdesign afpub|Affinity|Q
 cdr|CorelDRAW|Q|Since X4; earlier ones as bytes
 clip|Clip Studio Paint|Q
 procreate|Procreate|Q
-sai sai2|PaintTool SAI|X
+sai2|PaintTool SAI 2|T|The finished picture, not the layers
+sai|PaintTool SAI 1|Q
 pdn|Paint.NET|Q
 pspimage|PaintShop Pro|Q
 aseprite ase|Aseprite|T|The first frame
@@ -124,7 +126,7 @@ divx|DivX|N
 m2v|Bare MPEG-2 video|N
 ogm|Ogg media|N
 rm rmvb|RealMedia|N|Needs a system that can play it
-swf|Flash animation|X
+swf|Flash animation|T|One still: the fullest frame. It does not play
 h264 264 h265 265 hevc y4m|Bare video stream|N|Needs a system that can play it
 ''')
 sec('Audio','Tested on Linux with GStreamer, by playing a sample to its end without listening to it. macOS and Windows vary.','''
@@ -162,7 +164,7 @@ step stp p21|STEP|T|Drawn as edges, not solid faces
 iges igs|IGES|T|Drawn as edges, not solid faces
 gcode gco|3D printer path|T
 nc ngc|Milling path|L
-bgcode|Binary G-code|X|Shows a message
+bgcode|Binary G-code|T
 f3d f3z|Fusion|P|Tried with a made-up file only
 fcstd|FreeCAD|P|Tested with a real file
 sldprt sldasm slddrw|SolidWorks|P|A real 2015-or-later part tested; earlier ones not
@@ -174,29 +176,29 @@ dae|Collada|T|Shape only
 3ds|3D Studio|T|Shape only
 max|3ds Max|Q
 ma|Maya, text|C|Shown as text
-mb|Maya, binary|X
-c4d|Cinema 4D|X
+mb|Maya, binary|N|Names of the things in it, not the shape
+c4d|Cinema 4D|P
 lwo|LightWave|T|Shape only
 x3d wrl vrml|VRML and X3D|T|Shape only
-usd usdc|Universal Scene Description, binary|X
+usd usdc|Universal Scene Description, binary|T|In its resting pose
 usda|Universal Scene Description, text|T|Shape only
-usdz|Universal Scene Description, packed|C|Listed as a zip
-abc|Alembic|X
+usdz|Universal Scene Description, packed|L
+abc|Alembic|T|The usual kind, at its first moment; not the old HDF5 kind
 3dm|Rhino|P|Tested with a real file
 catpart catproduct catdrawing|CATIA|Q
-prt asm|Creo and NX|X
+prt asm|Creo and NX|T|Creo: who made it, when and its size, not the shape. NX: a preview if it has one, not tested
 par psm|Solid Edge|Q
-jt|JT|X
+jt|JT|T|Names and parts, not the shape
 x_t|Parasolid, text|C|Shown as text
-x_b|Parasolid, binary|X
+x_b|Parasolid, binary|T|What made it, not the shape
 sat|ACIS, text|C|Shown as text
-sab|ACIS, binary|X
+sab|ACIS, binary|N|What made it and how many faces, not the shape
 brep brp|OpenCASCADE|C|Shown as text
 scad|OpenSCAD|C|Shown as the code it is
 ifc|Building model|C|Shown as text
 rvt rfa rte rft|Revit|P|A real family tested
 las|Laser scan|T|As points
-laz e57|Packed laser scan|X
+laz e57|Packed laser scan|T|As points; only small E57 files tried
 pcd xyz|Point cloud; molecule|L|As points; atoms as balls
 vox|MagicaVoxel|T|In one colour
 ''')
@@ -241,11 +243,12 @@ mobi azw azw3 prc|Kindle and Mobipocket|T|Not books locked to an account
 fb2|FictionBook|T
 cbz|Comic, zip|L|As pages
 cbt|Comic, tar|L|As pages
-cbr|Comic, RAR|T|As pages if stored unpacked, as is common; else listed
+cbr|Comic, RAR|T|As pages; packed all in one piece the RAR 4 way, only the cover
+cb7|Comic, 7z|T|As pages
 eml|Email|L
 msg|Outlook message|T
 mbox|Mailbox|C|Shown as text
-pst ost|Outlook mailbox|X
+pst ost|Outlook mailbox|T|Folders and messages. `.ost` not tested, and not from Outlook 2013 or later
 wpd wp wp5 wp6|WordPerfect 5 and later|T
 wps|Microsoft Works|T|Words not always in order
 pub|Publisher|T|Words not always in order
@@ -279,10 +282,10 @@ mdb accdb|Access|T|Names of its tables; `.accdb` not tested with an open one
 dbf|dBase|T
 parquet|Big-data table|T|Its columns, not its rows
 avro|Avro data|T|Its description, not its rows
-orc feather|Other big-data table|X
+orc feather arrow|Other big-data table|T|Their columns, not their rows
 hdf5 h5|Scientific data|T|Names, shapes and types
 npy mat|Numeric arrays|T|`.npy` with its values, `.mat` as a list
-npz|Numeric arrays|X|`.npz` is listed as a zip
+npz|Numeric arrays|T|Each array with its first values
 pkl|Python pickle|L|Its plain values. Nothing in it is run
 pcap pcapng|Network capture|L|Who sent what to whom, not the contents
 evtx|Windows event log|T|Numbers and times, not the messages
@@ -296,7 +299,8 @@ woff2|Web font 2|T|A sample is drawn
 eot|Early web font|T|A sample is drawn
 pfb pfa|PostScript Type 1|T|A sample is drawn
 bdf|Bitmap font|T|A sample is drawn
-fon fnt|Bitmap font|X
+fon|Windows bitmap font|T|A sample is drawn
+fnt|Windows bitmap font, by itself|N
 ''')
 sec('Archives and disk images','Archives are listed. Except in comics, files inside cannot be opened or taken out.','''
 zip|Zip|T
@@ -327,10 +331,11 @@ sec('Programs and system files','','''
 exe dll sys|Windows program|T|What it is, uses and offers
 so o a|Unix library|T|What it is, uses and offers
 dylib|macOS library|N|What it is and uses
-bin rom hex|Firmware|X|Intel `.hex` is shown as text
+hex ihex ihx srec s19|Firmware, as text|L|The bytes it stands for
+bin rom|Firmware|X
 class|Compiled Java|T|Fields and methods
 wasm|WebAssembly|N|What it needs and offers
-pyc|Compiled Python|X
+pyc|Compiled Python|T|Its version, names and words
 lnk|Windows shortcut|T|Where it leads
 url|Web shortcut|C|Shown as text
 torrent|Torrent|L|Names and sizes
@@ -343,7 +348,7 @@ code={'ts'}
 for n in('PHOTO','DRAWN','VIDEO','AUDIO'): code|=lst(n+'_EXTENSIONS')
 for f in('models','previews','rasters','papers','packages','reports'): code|=lst('EXTENSIONS',open(root+f+'.rs').read())
 text=lst('TEXT_EXTENSIONS')
-code-={'bgcode','dgn7'}
+code-={'dgn7'}
 seen={}
 for name,_,rows in D:
     for exts,_,st,_ in rows:
