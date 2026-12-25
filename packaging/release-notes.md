@@ -18,6 +18,15 @@ A fast viewer for every kind of file, with a native interface on each system.
   question for each. The app now has a lasting signature, so what you allow survives updates.
 - **Windows: "Open in Periscope"** on right-clicking a file or folder in Explorer (under *Show more
   options* on Windows 11). Settings turns it off.
+- **Faster**: Radiance HDR and farbfeld pictures open four to seven times sooner, OpenEXR twice as
+  fast, and RAW files without a preview inside show something in about a third of the time.
+- **Windows: no more freezing** for a second or more on leaving a video that is still opening or
+  cannot be played.
+- **TIFF** with a palette, with 2, 4, 10 or 12 bits, or packed with Zstandard, and bitmaps without
+  a file header.
+- **Text in very long lines** opens at once, and JSON written in one line is indented.
+- On computers with less than 16 GB of memory, Periscope keeps fewer pictures ready.
+- macOS says so when it can play only the sound of a video, instead of staying black.
 
 ## New in 0.8
 

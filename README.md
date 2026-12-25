@@ -104,7 +104,7 @@ for each of 16 formats. ARW, CR2, CR3, DNG, ERF, MRW, NEF, NRW, ORF, PEF, RAF, R
 SRW and X3F show the camera's preview. When that preview is under 1600 pixels or missing,
 as with the Hasselblad 3FR, Epson ERF and Olympus ORF samples, Periscope develops the
 picture from the sensor data itself. That is slower (about 2 s for 39 MP, 0.3 s for 7 MP on
-the development machine) and plainer than the camera's own rendering.
+the development machine, with a rough version after 1 s) and plainer than the camera's own rendering.
 
 ## Exporting
 

@@ -632,6 +632,20 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             self.playerView.player?.play()
         }
         soundName.stringValue = Kind.of(url) == .audio ? url.lastPathComponent : ""
+        if Kind.of(url) == .video {
+            // Without this the window would only stay black.
+            Task { [weak self] in
+                guard let tracks = try? await item.asset.loadTracks(withMediaType: .video) else {
+                    return
+                }
+                var drawable = tracks.isEmpty
+                for track in tracks where !drawable {
+                    drawable = (try? await track.load(.isDecodable)) ?? true
+                }
+                guard !drawable, let self, self.generation == generation else { return }
+                self.soundName.stringValue = "macOS cannot show this video’s picture, only play its sound."
+            }
+        }
         showOnly(playerView)
         playerView.player?.play()
     }

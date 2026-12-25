@@ -391,6 +391,7 @@ impl Viewer {
         this.replace(Rc::downgrade(&viewer));
         viewer.add_actions();
         viewer.add_input();
+        viewer.note_stalls();
         viewer.show_empty();
         let weak = Rc::downgrade(&viewer);
         viewer.canvas.connect_zoom(move |percent| {
@@ -982,14 +983,16 @@ impl Viewer {
     }
 
     pub(crate) fn stop_video(&self) {
-        if let Some(stream) = self.video.media_stream() {
-            stream.pause();
-        }
+        let streams = [self.video.media_stream(), self.audio.media_stream()];
         self.video.set_media_stream(gtk::MediaStream::NONE);
-        if let Some(stream) = self.audio.media_stream() {
-            stream.pause();
-        }
         self.audio.set_media_stream(gtk::MediaStream::NONE);
+        for stream in streams.into_iter().flatten() {
+            stream.pause();
+            // Closes the file now, whoever else still holds the stream.
+            if let Some(file) = stream.downcast_ref::<gtk::MediaFile>() {
+                file.clear();
+            }
+        }
     }
 
     fn show_error(&self, why: &str) {
@@ -1008,7 +1011,7 @@ impl Viewer {
     fn show(self: &Rc<Self>) {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
-        self.asked.set(Instant::now());
+        let tapped = self.asked.replace(Instant::now()).elapsed() < FLIP_PAUSE && generation > 1;
         if let Some(waiting) = self.settle.take() {
             waiting.remove();
         }
@@ -1064,8 +1067,9 @@ impl Viewer {
         }
 
         // Starting videos and full decodes would only be thrown away while
-        // the key is still down.
-        let wait = if self.repeating.get() {
+        // the key is still down, or tapped quickly. GTK (4.22) also never frees
+        // the drawing context of a player, some 10 MB, so none is made in vain.
+        let wait = if self.repeating.get() || tapped {
             FLIP_PAUSE
         } else {
             Duration::ZERO
@@ -1335,6 +1339,30 @@ impl Viewer {
             .map(|i| files[i].clone())
             .collect();
         self.loader.read_ahead(wanted);
+    }
+
+    /// With `PERISCOPE_TIMING` set, tells of each time the window stood still.
+    fn note_stalls(self: &Rc<Self>) {
+        if std::env::var_os("PERISCOPE_TIMING").is_none() {
+            return;
+        }
+        let viewer = Rc::downgrade(self);
+        let last = Cell::new(Instant::now());
+        glib::timeout_add_local_full(Duration::from_millis(20), glib::Priority::HIGH, move || {
+            let Some(v) = viewer.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let stood = last.replace(Instant::now()).elapsed();
+            if stood > Duration::from_millis(120) {
+                let name = v.current().and_then(|p| Some(p.file_name()?.to_owned()));
+                eprintln!(
+                    "stalled {} ms at {:?}",
+                    stood.as_millis(),
+                    name.unwrap_or_default()
+                );
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     fn note_timing(&self, what: &str) {

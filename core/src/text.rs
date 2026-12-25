@@ -67,6 +67,92 @@ pub fn text(path: &Path) -> String {
         .unwrap_or_else(|e| format!("This file could not be read: {e}"))
 }
 
+/// The longest line shown. Text boxes take seconds over much longer ones, or
+/// draw nothing at all.
+const MAX_LINE: usize = 4000;
+
+/// Breaks up overlong lines, and indents JSON written without any lines.
+fn laid_out(text: String, format: &str) -> String {
+    if text.lines().all(|l| l.len() <= MAX_LINE) {
+        return text;
+    }
+    let json = matches!(
+        format,
+        "json" | "geojson" | "gltf" | "ipynb" | "webmanifest" | "map"
+    );
+    let text = if json { indented(&text) } else { text };
+    let mut out = String::with_capacity(text.len() + text.len() / 100);
+    for line in text.split_inclusive('\n') {
+        let mut left = line;
+        while left.len() > MAX_LINE {
+            let mut at = MAX_LINE;
+            while !left.is_char_boundary(at) {
+                at -= 1;
+            }
+            // At a space or comma, if there is one near.
+            let near = left[..at].rfind([' ', ',', ';', '>']).map(|i| i + 1);
+            let at = near.filter(|&i| i > MAX_LINE / 2).unwrap_or(at);
+            out.push_str(&left[..at]);
+            out.push('\n');
+            left = &left[at..];
+        }
+        out.push_str(left);
+    }
+    out
+}
+
+/// JSON with each value on a line of its own. Changes only the space between
+/// values, and so copes with a file that is damaged or cut short.
+fn indented(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() * 2);
+    let mut depth = 0usize;
+    let (mut quoted, mut escaped) = (false, false);
+    let mut chars = json.chars().peekable();
+    let line = |out: &mut String, depth: usize| {
+        out.push('\n');
+        // Deeper than this is hardly for reading, and would grow the text without end.
+        out.extend(std::iter::repeat_n("  ", depth.min(20)));
+    };
+    while let Some(c) = chars.next() {
+        if quoted {
+            out.push(c);
+            quoted = escaped || c != '"';
+            escaped = c == '\\' && !escaped;
+            continue;
+        }
+        match c {
+            ' ' | '\t' | '\r' | '\n' => {}
+            '"' => {
+                quoted = true;
+                out.push(c);
+            }
+            '{' | '[' => {
+                out.push(c);
+                while chars.next_if(|c| c.is_ascii_whitespace()).is_some() {}
+                // Nothing in it: closed on the same line.
+                if let Some(end) = chars.next_if(|&n| n == '}' || n == ']') {
+                    out.push(end);
+                } else {
+                    depth += 1;
+                    line(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                line(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                line(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn read(path: &Path) -> io::Result<String> {
     if path.is_dir() {
         return folder(path);
@@ -106,6 +192,9 @@ fn read(path: &Path) -> io::Result<String> {
     let cut = size > data.len() as u64;
     Ok(match decode(&data, cut) {
         Some(mut text) => {
+            if shown {
+                text = laid_out(text, &format);
+            }
             if cut {
                 let _ = write!(
                     text,
@@ -450,5 +539,30 @@ fn words(xml: &[u8], shared: &[String], out: &mut String) {
             _ => {}
         }
         buffer.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn overlong_lines_are_broken_up() {
+        let words = "word, ".repeat(3000);
+        let shown = super::laid_out(words.clone(), "txt");
+        assert!(shown.lines().all(|l| l.len() <= super::MAX_LINE));
+        assert_eq!(shown.replace('\n', ""), words);
+        // Letters of more than one byte are never cut in two.
+        let shown = super::laid_out("é".repeat(5000), "txt");
+        assert_eq!(shown.replace('\n', "").chars().count(), 5000);
+    }
+
+    #[test]
+    fn json_in_one_line_is_indented() {
+        let json = r#"{"a":[1,{}],"b, {c":"x\\\"}"}"#;
+        assert_eq!(
+            super::indented(json),
+            "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b, {c\": \"x\\\\\\\"}\"\n}"
+        );
+        // Cut short, or closed more often than opened.
+        assert_eq!(super::indented("]]{\"a"), "\n]\n]{\n  \"a");
     }
 }

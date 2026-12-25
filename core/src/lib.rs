@@ -17,6 +17,7 @@ mod groups;
 mod info;
 mod loader;
 mod mailbox;
+mod memory;
 mod mesh;
 mod metafile;
 mod models;

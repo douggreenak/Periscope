@@ -15,10 +15,18 @@ pub enum PixelOrder {
     Bgra,
 }
 
-const CACHE_BYTES: usize = 640 * 1024 * 1024;
-const THUMBNAIL_BYTES: usize = 96 * 1024 * 1024;
-/// Room for some thirty screen-sized pictures.
-const QUICK_BYTES: usize = 384 * 1024 * 1024;
+const MB: usize = 1024 * 1024;
+const THUMBNAIL_BYTES: usize = 96 * MB;
+
+/// Room for full pictures: less where the computer has under 16 GB.
+fn cache_bytes() -> usize {
+    (crate::memory::total() / 24).clamp(160 * MB, 640 * MB)
+}
+
+/// Room for some thirty screen-sized pictures, or ten on a small computer.
+fn quick_bytes() -> usize {
+    (crate::memory::total() / 32).clamp(128 * MB, 384 * MB)
+}
 
 /// The system's own decoder, for formats the core leaves to it. Given a path and
 /// the longest side wanted, it returns pixels in the loader's order.
@@ -265,7 +273,7 @@ impl State {
         self.cache.retain(|(k, _)| k.path != key.path);
         self.cache.push((key, image));
         let mut total: usize = self.cache.iter().map(|(_, i)| i.bytes()).sum();
-        while total > CACHE_BYTES && self.cache.len() > 1 {
+        while total > cache_bytes() && self.cache.len() > 1 {
             total -= self.cache.remove(0).1.bytes();
         }
     }
@@ -274,7 +282,7 @@ impl State {
         self.quick.retain(|(k, ..)| k.path != key.path);
         self.quick.push((key, image, complete));
         let mut total: usize = self.quick.iter().map(|(_, i, _)| i.bytes()).sum();
-        while total > QUICK_BYTES && self.quick.len() > 1 {
+        while total > quick_bytes() && self.quick.len() > 1 {
             total -= self.quick.remove(0).1.bytes();
         }
     }

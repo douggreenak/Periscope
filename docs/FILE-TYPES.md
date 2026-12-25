@@ -30,7 +30,7 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.gif` | GIF, still and animated | Tested |  |
 | `.webp` | WebP | Tested |  |
 | `.bmp` | Windows bitmap | Tested |  |
-| `.dib` | Windows bitmap under another name | Not tested | Ones that really lack the file header fail |
+| `.dib` | Windows bitmap under another name | Tested | With or without the file header |
 | `.ico` | Windows icon | Tested |  |
 | `.tif` `.tiff` | TIFF | Tested |  |
 | `.tga` | Targa | Tested |  |

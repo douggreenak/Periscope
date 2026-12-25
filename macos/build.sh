@@ -20,6 +20,8 @@ else
     (cd .. && cargo build --release -p periscope-core)
     set --
 fi
+# Swift does not notice a new core, and would keep the old one in the app.
+rm -f "$(swift build -c release "$@" --show-bin-path)/Periscope"
 swift build -c release "$@"
 app=build/Periscope.app
 rm -rf "$app"

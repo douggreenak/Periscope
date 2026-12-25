@@ -96,7 +96,7 @@ public sealed partial class MainWindow
             Toast(again ? "Nothing to do again" : "Nothing to undo");
             return;
         }
-        player.Source = null;
+        await StopPlaying();
         await Work(last.Name, again ? Stack.Undo : Stack.Redo, done =>
         {
             foreach (var step in Enumerable.Reverse(last.Steps)) done.Add(Reverse(step));
@@ -107,7 +107,7 @@ public sealed partial class MainWindow
     {
         var paths = Chosen();
         if (paths.Count == 0) return;
-        player.Source = null;
+        await StopPlaying();
         var window = Handle;
         await Work("Delete", Stack.New, done =>
         {
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
             XamlRoot = Root.XamlRoot,
         });
         if (answer != ContentDialogResult.Primary) return;
-        player.Source = null;
+        await StopPlaying();
         var window = Handle;
         await Work("Delete permanently", Stack.New, _ => Shell.Delete(window, paths));
     }

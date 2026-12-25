@@ -72,13 +72,16 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Periscope.ico"));
         Player.SetMediaPlayer(player);
+        player.MediaOpened += (_, _) => opened.TrySetResult();
         player.MediaFailed += (_, error) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (CurrentFile is { } file && Native.KindOf(file) is Kind.Video or Kind.Audio)
-                // MF_E_NO_AUDIO_PLAYBACK_DEVICE: nothing to do with the file.
-                ShowMessage(error.ExtendedErrorCode?.HResult == unchecked((int)0xC00D36FA)
-                    ? "This computer has no speakers or headphones to play sound on."
-                    : "Windows cannot play this file. A codec may be missing.");
+            // It may be about a file already left.
+            if (playing != generation || InGrid) return;
+            playing = -1;
+            // MF_E_NO_AUDIO_PLAYBACK_DEVICE: nothing to do with the file.
+            ShowMessage(error.ExtendedErrorCode?.HResult == unchecked((int)0xC00D36FA)
+                ? "This computer has no speakers or headphones to play sound on."
+                : "Windows cannot play this file. A codec may be missing.");
         });
         timer.Tick += (_, _) => NextFrame();
         settle.Tick += (_, _) => Settled();
@@ -556,8 +559,7 @@ public sealed partial class MainWindow : Window
         settle.Stop();
         ++generation;
         timer.Stop();
-        player.Pause();
-        player.Source = null;
+        StopPlaying();
         CloseScene();
         Stage.Visibility = Visibility.Collapsed;
         Tiles.Visibility = Visibility.Visible;
@@ -662,7 +664,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         var target = Path.Combine(Path.GetDirectoryName(file)!, wanted + extension);
-        player.Source = null;
+        await StopPlaying();
         await Work("Rename", Stack.New, done =>
         {
             // Refuses to replace another file.
@@ -774,8 +776,7 @@ public sealed partial class MainWindow : Window
         var wanted = ++generation;
         settle.Stop();
         timer.Stop();
-        player.Pause();
-        player.Source = null;
+        StopPlaying();
         CloseScene();
         HideGrid();
         shownStamp = CurrentFile is { } onScreen ? Stamp(onScreen) : "";
@@ -863,13 +864,7 @@ public sealed partial class MainWindow : Window
         switch (Native.KindOf(file))
         {
             case Kind.Video or Kind.Audio:
-                player.Source = MediaSource.CreateFromUri(new Uri(file));
-                ShowOnly(Player);
-                if (Native.KindOf(file) == Kind.Audio)
-                {
-                    SoundName.Text = Path.GetFileName(file);
-                    SoundName.Visibility = Visibility.Visible;
-                }
+                Play(file, generation);
                 break;
             case Kind.Text:
                 ShowText(file, generation);
@@ -882,6 +877,52 @@ public sealed partial class MainWindow : Window
                 Prefetch();
                 break;
         }
+    }
+
+    /// <summary>The generation whose file the player holds, or -1.</summary>
+    private int playing = -1;
+    private Task playerWork = Task.CompletedTask;
+    private TaskCompletionSource opened = new();
+
+    /// <summary>
+    /// Changes what the player holds, in order, away from the window's thread:
+    /// Windows can take seconds to let go of a file it is still opening.
+    /// </summary>
+    private Task SetSource(string? file, Func<bool> wanted) =>
+        playerWork = playerWork.ContinueWith(_ =>
+        {
+            try
+            {
+                if (!wanted()) return;
+                var old = player.Source as IDisposable;
+                if (file == null && old == null) return;
+                opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                player.Source = file == null ? null : MediaSource.CreateFromUri(new Uri(file));
+                old?.Dispose();
+            }
+            // The window is closing, or the player has just failed.
+            catch (Exception e) when (e is ObjectDisposedException or System.Runtime.InteropServices.COMException) { }
+        }, TaskScheduler.Default);
+
+    /// <summary>Finished once the file is let go of.</summary>
+    private Task StopPlaying()
+    {
+        playing = -1;
+        return SetSource(null, () => true);
+    }
+
+    private async void Play(string file, int wanted)
+    {
+        playing = wanted;
+        await SetSource(file, () => wanted == generation);
+        // Until then the controls would tell of the file before.
+        await Task.WhenAny(opened.Task, Task.Delay(1000));
+        // Left, or already found to be unplayable.
+        if (playing != wanted || wanted != generation || InGrid) return;
+        ShowOnly(Player);
+        if (Native.KindOf(file) != Kind.Audio) return;
+        SoundName.Text = Path.GetFileName(file);
+        SoundName.Visibility = Visibility.Visible;
     }
 
     private static string Glyph(Kind kind) => kind switch
@@ -1102,18 +1143,24 @@ public sealed partial class MainWindow : Window
     {
         image.Tag = file;
         var kind = Native.KindOf(file);
+        // The icon would show through a picture with clear parts.
+        void Put(ImageSource? source)
+        {
+            image.Source = source;
+            ((Grid)image.Parent).Children[0].Visibility = source == null ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (kind is not (Kind.Image or Kind.Video))
         {
-            image.Source = null;
+            Put(null);
             return;
         }
         var stamp = Stamp(file);
         if (thumbnails.TryGetValue(file, out var known))
         {
-            image.Source = known.Image;
+            Put(known.Image);
             if (known.Stamp == stamp) return;
         }
-        else image.Source = null;
+        else Put(null);
         await thumbnailSlots.WaitAsync();
         try
         {
@@ -1143,7 +1190,7 @@ public sealed partial class MainWindow : Window
             if (source == null) return;
             if (thumbnails.Count > 600) thumbnails.Clear();
             thumbnails[file] = (source, stamp);
-            if (Equals(image.Tag, file)) image.Source = source;
+            if (Equals(image.Tag, file)) Put(source);
         }
         catch (Exception)
         {
