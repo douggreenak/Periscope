@@ -10,17 +10,6 @@ enum Kind: Int32 {
     static func of(_ url: URL) -> Kind {
         Kind(rawValue: ps_kind(url.path)) ?? .other
     }
-
-    /// Stands for the file where there is no picture of it.
-    var symbol: String {
-        switch self {
-        case .image: "photo"
-        case .video: "play.rectangle"
-        case .audio: "music.note"
-        case .folder: "folder"
-        case .text, .other: "doc.text"
-        }
-    }
 }
 
 /// Changes when a file is written to, so copies of its contents go stale.
@@ -94,7 +83,7 @@ final class Loader: @unchecked Sendable {
             if status == 1, let picture = systemLoad(url) {
                 return .success(picture)
             }
-            return .failure(LoadError(message: "This file could not be read."))
+            return .failure(LoadError(message: explain(url)))
         }
         return picture(from: image)
     }
@@ -136,6 +125,22 @@ final class Loader: @unchecked Sendable {
     func export(
         _ url: URL, _ id: String, _ folder: URL, progress: @escaping (Double) -> Bool
     ) -> Result<URL, LoadError> {
+        making(progress) { ps_export(handle, url.path, id, folder.path, $0, $1, $2) }
+    }
+
+    /// A copy, kept in the cache, of a video or sound macOS cannot play. As
+    /// `export`.
+    func playable(_ url: URL, progress: @escaping (Double) -> Bool) -> Result<URL, LoadError> {
+        making(progress) { ps_playable(url.path, $0, $1, $2) }
+    }
+
+    private typealias Step = @convention(c) (UnsafeMutableRawPointer?, UInt64, UInt64) -> Int32
+
+    private func making(
+        _ progress: @escaping (Double) -> Bool,
+        _ work: (Step, UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>)
+            -> UnsafeMutablePointer<CChar>?
+    ) -> Result<URL, LoadError> {
         final class Report {
             let call: (Double) -> Bool
             init(_ call: @escaping (Double) -> Bool) { self.call = call }
@@ -143,8 +148,7 @@ final class Loader: @unchecked Sendable {
         let report = Report(progress)
         var status: Int32 = 0
         let text = withExtendedLifetime(report) {
-            ps_export(
-                handle, url.path, id, folder.path,
+            work(
                 { context, done, total in
                     let report = Unmanaged<Report>.fromOpaque(context!).takeUnretainedValue()
                     return report.call(Double(done) / Double(max(total, 1))) ? 1 : 0
@@ -262,6 +266,34 @@ private final class ImageOwner {
     let pointer: OpaquePointer
     init(_ pointer: OpaquePointer) { self.pointer = pointer }
     deinit { ps_image_free(pointer) }
+}
+
+/// Why a file that failed to load is not shown.
+private func explain(_ url: URL) -> String {
+    guard let text = ps_explain(url.path) else { return "This file could not be read." }
+    defer { ps_string_free(text) }
+    return String(cString: text)
+}
+
+/// Bytes to download before `Loader.playable` can work; nil if it never can.
+func playableDownload() -> Int? {
+    let size = ps_playable_download()
+    return size < 0 ? nil : Int(size)
+}
+
+/// What the system knows of a file, for the details.
+func systemInfo(_ url: URL) -> [(String, String)] {
+    var rows: [(String, String)] = []
+    let about = try? url.resourceValues(forKeys: [
+        .localizedTypeDescriptionKey, .contentModificationDateKey,
+    ])
+    if let kind = about?.localizedTypeDescription { rows.append(("Kind", kind)) }
+    if let changed = about?.contentModificationDate {
+        rows.append(("Changed", changed.formatted(date: .abbreviated, time: .shortened)))
+    }
+    let folder = url.deletingLastPathComponent().path
+    rows.append(("Folder", (folder as NSString).abbreviatingWithTildeInPath))
+    return rows
 }
 
 /// File details as label and value pairs.

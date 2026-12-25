@@ -406,7 +406,7 @@ extension ViewerController {
     // MARK: The menu of a right click
 
     func contextMenu() -> NSMenu? {
-        guard current != nil else { return nil }
+        guard current != nil else { return folderMenu() }
         let many = chosen.count > 1
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector, _ key: String = "",
@@ -439,6 +439,29 @@ extension ViewerController {
         add("Get Info", #selector(toggleDetails(_:)), "i")
         menu.addItem(.separator())
         add("Move to Trash", #selector(moveToTrash(_:)), "\u{8}")
+        return menu
+    }
+
+    /// Where no file is: what can be done with the folder.
+    func folderMenu() -> NSMenu? {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ key: String = "",
+            _ modifiers: NSEvent.ModifierFlags = .command
+        ) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = self
+            menu.addItem(item)
+        }
+        add("Open…", #selector(openDocument(_:)), "o")
+        if directory == nil { return menu }
+        menu.addItem(.separator())
+        add("Paste", #selector(paste(_:)), "v")
+        add("New Folder", #selector(newFolder(_:)), "n", [.command, .shift])
+        menu.addItem(.separator())
+        add("Enclosing Folder", #selector(goUp(_:)), "\u{F700}")
+        add("Photos and Videos Only", #selector(toggleMediaOnly(_:)))
+        add("Show Hidden Files", #selector(toggleHidden(_:)), ".", [.command, .shift])
         return menu
     }
 

@@ -7,6 +7,8 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
     /// A click in the row, or a double click or Return in the grid.
     var onChoose: ((Int) -> Void)?
     var onMenu: (() -> NSMenu?)?
+    /// A right click where no file is.
+    var onFolderMenu: (() -> NSMenu?)?
     private let grid = ThumbnailView()
     private let isGrid: Bool
     private let loader: Loader
@@ -42,7 +44,7 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
                 self.select(index, scroll: false)
                 if !asGrid { self.onChoose?(index) }
             }
-            return index == nil && asGrid && self.selection.isEmpty ? nil : self.onMenu?()
+            return index == nil ? self.onFolderMenu?() : self.onMenu?()
         }
         grid.backgroundColors = [.clear]
         grid.register(Cell.self, forItemWithIdentifier: Cell.id)
@@ -114,17 +116,14 @@ final class Strip: NSScrollView, NSCollectionViewDataSource, NSCollectionViewDel
         cell.job = nil
         cell.view.toolTip = url.lastPathComponent
         let kind = Kind.of(url)
-        let symbol = kind.symbol
         // The row of thumbnails names only what a picture does not show.
         cell.name.stringValue = url.lastPathComponent
         cell.name.isHidden = !isGrid && kind == .image
         let stamp = fileStamp(url)
         let drawn = kind == .image || kind == .video
         let known = drawn ? cache.object(forKey: url as NSURL) : nil
-        cell.picture.image =
-            known?.image
-            ?? NSImage(systemSymbolName: symbol, accessibilityDescription: url.lastPathComponent)?
-            .withSymbolConfiguration(.init(pointSize: isGrid ? 56 : 22, weight: .light))
+        cell.name.font = .systemFont(ofSize: isGrid ? 12 : 10)
+        cell.picture.image = known?.image ?? fileIcon(url)
         if drawn && known?.stamp != stamp {
             let job = BlockOperation { [loader, weak self, weak cell] in
                 guard let image = loader.thumbnail(url, size: 192) else { return }
@@ -213,6 +212,7 @@ private final class Cell: NSCollectionViewItem {
         didSet {
             view.layer?.backgroundColor =
                 isSelected ? NSColor.selectedContentBackgroundColor.cgColor : nil
+            name.textColor = isSelected ? .alternateSelectedControlTextColor : .labelColor
         }
     }
 }

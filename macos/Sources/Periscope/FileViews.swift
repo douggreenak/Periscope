@@ -1,38 +1,103 @@
 import AppKit
 import CPeriscope
+import UniformTypeIdentifiers
 
-/// A file without a picture: its icon and name, and for a folder a way in.
+/// What stands in for a picture: a file's icon and name, a welcome, or what is
+/// wrong, with buttons for what can be done about it.
 final class CardView: NSView {
     private let icon = NSImageView()
-    private let name = NSTextField(wrappingLabelWithString: "")
-    let enter = NSButton(title: "Open", target: nil, action: nil)
+    private let title = NSTextField(wrappingLabelWithString: "")
+    private let detail = NSTextField(wrappingLabelWithString: "")
+    private let progress = NSProgressIndicator()
+    private let buttons = NSStackView()
+    /// What the buttons act on; the app takes what this does not know.
+    weak var target: NSObject?
 
     init() {
         super.init(frame: .zero)
         icon.symbolConfiguration = .init(pointSize: 64, weight: .light)
         icon.contentTintColor = .secondaryLabelColor
-        name.alignment = .center
-        name.font = .boldSystemFont(ofSize: 18)
-        enter.bezelStyle = .rounded
-        let stack = NSStackView(views: [icon, name, enter])
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        title.alignment = .center
+        title.font = .boldSystemFont(ofSize: 20)
+        detail.alignment = .center
+        detail.textColor = .secondaryLabelColor
+        detail.font = .systemFont(ofSize: 13)
+        progress.isIndeterminate = false
+        progress.maxValue = 1
+        buttons.spacing = 10
+        // Only as wide as they are, to be in the middle.
+        buttons.setHuggingPriority(.required, for: .horizontal)
+        let stack = NSStackView(views: [icon, title, detail, progress, buttons])
         stack.orientation = .vertical
-        stack.spacing = 14
+        stack.spacing = 12
+        stack.setCustomSpacing(18, after: detail)
+        stack.setCustomSpacing(18, after: progress)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
+            detail.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+            progress.widthAnchor.constraint(equalToConstant: 280),
+            icon.widthAnchor.constraint(equalToConstant: 112),
+            icon.heightAnchor.constraint(equalToConstant: 112),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ url: URL, symbol: String, folder: Bool) {
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        name.stringValue = url.lastPathComponent
-        enter.isHidden = !folder
+    /// How much of a wait is over, or nil when there is none.
+    var part: Double? {
+        didSet {
+            progress.isHidden = part == nil
+            progress.doubleValue = part ?? 0
+        }
     }
+
+    func show(
+        _ image: NSImage?, _ heading: String, _ text: String = "",
+        choices: [(title: String, action: Selector)] = []
+    ) {
+        icon.image = image
+        title.stringValue = heading
+        detail.stringValue = text
+        detail.isHidden = text.isEmpty
+        part = nil
+        buttons.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (index, choice) in choices.enumerated() {
+            let known = target?.responds(to: choice.action) ?? false
+            let button = NSButton(
+                title: choice.title, target: known ? target : nil, action: choice.action)
+            button.bezelStyle = .rounded
+            button.controlSize = .large
+            // The keys belong to the viewer.
+            button.refusesFirstResponder = true
+            if index == 0 { button.bezelColor = .controlAccentColor }
+            buttons.addArrangedSubview(button)
+        }
+        buttons.isHidden = choices.isEmpty
+    }
+
+    static func symbol(_ name: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)
+    }
+}
+
+/// The icon Finder has for a file. By its type, as asking for each file is slow
+/// on a network; folders and apps have their own.
+func fileIcon(_ url: URL) -> NSImage {
+    let ext = url.pathExtension
+    let icon =
+        if Kind.of(url) != .folder, !ext.isEmpty, let type = UTType(filenameExtension: ext) {
+            NSWorkspace.shared.icon(for: type)
+        } else {
+            NSWorkspace.shared.icon(forFile: url.path)
+        }
+    // Otherwise it is made for a menu.
+    icon.size = NSSize(width: 256, height: 256)
+    return icon
 }
 
 /// Text to read, select and copy.
