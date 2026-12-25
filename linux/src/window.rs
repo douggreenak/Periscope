@@ -1005,7 +1005,19 @@ impl Viewer {
         self.stack.set_visible_child_name("status");
     }
 
-    /// Displays the current file and reads its neighbours ahead.
+    /// GStreamer's own words are for programmers.
+    fn show_unplayable(&self, why: &str) {
+        let what = if why.contains("plug-in") {
+            "GStreamer has no plug-in for this kind of file. Most are in the packages \
+             gstreamer1.0-libav, gstreamer1.0-plugins-bad and gstreamer1.0-plugins-ugly."
+        } else {
+            "GStreamer, which plays video and sound on this system, cannot play this file."
+        };
+        self.show_error(&format!(
+            "{what}\n\nExport may be able to save it in another format."
+        ));
+    }
+
     /// Puts the current file on screen: at once with whatever is ready, and in
     /// full once no other change follows.
     fn show(self: &Rc<Self>) {
@@ -1306,8 +1318,20 @@ impl Viewer {
         media.connect_error_notify(move |m| {
             if let (Some(v), Some(e)) = (viewer.upgrade(), m.error()) {
                 if v.generation.get() == generation {
-                    v.show_error(e.message());
+                    v.show_unplayable(e.message());
                 }
+            }
+        });
+        // GStreamer says nothing about some files it can do nothing with.
+        let viewer = Rc::downgrade(self);
+        let waiting = media.downgrade();
+        glib::timeout_add_local_once(Duration::from_secs(8), move || {
+            let (Some(v), Some(m)) = (viewer.upgrade(), waiting.upgrade()) else {
+                return;
+            };
+            if v.generation.get() == generation && !m.is_prepared() && m.error().is_none() {
+                v.show_unplayable("");
+                m.clear();
             }
         });
         media.set_muted(self.video_muted.get());

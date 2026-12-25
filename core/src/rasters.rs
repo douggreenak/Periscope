@@ -1687,6 +1687,7 @@ fn ktx(d: &[u8]) -> Option<DynamicImage> {
         };
         let kind = match number {
             _ if newer.is_some() => Texture::Bc1,
+            9 | 15 => Texture::Plain(1, [0, 0, 0, 9]),
             23 | 29 => Texture::Plain(3, [0, 1, 2, 9]),
             37 | 43 => Texture::Plain(4, [0, 1, 2, 3]),
             44 | 50 => Texture::Plain(4, [2, 1, 0, 3]),

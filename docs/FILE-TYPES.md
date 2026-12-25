@@ -6,13 +6,13 @@ otherwise. A file with an unknown extension, or none, is recognised by its conte
 
 | Status | Meaning | Types |
 |---|---|---|
-| Tested | Opened a file made by other software and it looked or read right | 299 |
+| Tested | Opened a file made by other software and it looked or read right | 304 |
 | Lightly tested | Works with small samples made for the test; no file from everyday use tried | 67 |
-| Not tested | Built, but never tried with a file | 16 |
+| Not tested | Built, but never tried with a file | 7 |
 | Preview only | Shows the picture stored inside the file, not its real contents | 26 |
 | Preview only, not tested | Built to do the same, but never tried with a real file | 21 |
 | Contents only | Shown as the plain text or zip listing it is | 93 |
-| Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 8 |
+| Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 12 |
 
 Unless a note says otherwise, tests were run on Linux. macOS and Windows share the same core, so
 they read the same files, but video, audio, HEIC and AVIF go to each system's own
@@ -72,9 +72,9 @@ Jump to: [Pictures](#pictures) · [Camera RAW](#camera-raw) · [Video](#video) �
 | `.wpg` | WordPerfect graphic | Tested | Of version 2 and later only the photos |
 | `.iff` `.lbm` `.ilbm` | Amiga picture | Lightly tested | |
 | `.ktx` | Game texture | Tested | The common compressions |
-| `.ktx2` | Game texture, later kind | Not tested | The common compressions |
+| `.ktx2` | Game texture, later kind | Tested | The common compressions, but not Basis Universal |
 | `.pvr` `.astc` | Other game texture | Tested |  |
-| `.xcf` | GIMP | Not tested | Layers are stacked plainly; blend modes and groups are not applied |
+| `.xcf` | GIMP | Tested | Layers are stacked plainly; blend modes and groups are not applied |
 | `.afphoto` `.afdesign` `.afpub` | Affinity | Preview only, not tested |  |
 | `.cdr` | CorelDRAW | Preview only, not tested | Since X4; earlier ones as bytes |
 | `.clip` | Clip Studio Paint | Preview only, not tested |  |
@@ -141,7 +141,7 @@ Played by the system. Tested means a one-second sample played through on Linux w
 | `.divx` | DivX | Lightly tested | |
 | `.m2v` | Bare MPEG-2 video | Lightly tested | |
 | `.ogm` | Ogg media | Lightly tested | |
-| `.rm` `.rmvb` | RealMedia | Not tested | Needs a system that can play it. One made with FFmpeg stayed black on Linux |
+| `.rm` `.rmvb` | RealMedia | Not supported | GStreamer on Linux could not play four samples. Export converts it |
 | `.swf` | Flash animation | Tested | One still: the fullest frame. It does not play |
 | `.h264` `.264` `.h265` `.265` `.hevc` `.y4m` | Bare video stream | Lightly tested | Needs a system that can play it |
 
@@ -163,13 +163,13 @@ Tested on Linux with GStreamer, by playing a sample to its end without listening
 | `.wma` | Windows Media Audio | Tested | Failed on the Linux test machine, which lacks the plug-in; should play on Windows |
 | `.caf` | Core Audio | Tested | Failed on the Linux test machine, which lacks the plug-in; should play on macOS |
 | `.aifc` | Compressed AIFF | Lightly tested | On Linux uncompressed sound only |
-| `.amr` | Phone recording | Not tested |  |
+| `.amr` | Phone recording | Tested | |
 | `.au` `.snd` | Sun audio | Tested |  |
 | `.wv` | WavPack | Tested |  |
 | `.tta` | True Audio | Tested |  |
-| `.ape` | Monkey's Audio | Not tested |  |
+| `.ape` | Monkey's Audio | Tested | |
 | `.dts` | DTS | Lightly tested | |
-| `.dsf` `.dff` | DSD | Not tested |  |
+| `.dsf` `.dff` | DSD | Not supported | GStreamer on Linux could not play one. Export converts it |
 | `.mid` `.midi` | MIDI | Tested | Its tracks, notes and length in words; not played |
 | `.mod` `.xm` `.it` `.s3m` | Tracker music | Tested | Title and samples in words; not played. `.xm`, `.it` and `.s3m` not tested |
 
@@ -360,7 +360,7 @@ Archives are listed. Except in comics, files inside cannot be opened or taken ou
 | `.iso` | CD or DVD image | Tested | Not discs that use only UDF |
 | `.cab` | Windows cabinet | Tested |  |
 | `.deb` | Debian package | Tested |  |
-| `.rpm` | Red Hat package | Not tested |  |
+| `.rpm` | Red Hat package | Tested | |
 | `.cpio` | CPIO | Tested |  |
 | `.ar` | Unix archive | Tested |  |
 | `.lz` `.lzma` `.lz4` `.z` `.br` | Other compression | Tested | A tar is listed, anything else shown. `.br` not tested |
