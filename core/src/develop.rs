@@ -195,7 +195,8 @@ fn sizes_are_sane(data: &[u8]) -> bool {
         };
         let fits = || {
             let pixels = number(20)?.checked_mul(number(24)?)?;
-            Some(pixels / 2 * 3 + number(8)? <= data.len() + 4)
+            let bytes = (pixels / 2).checked_mul(3)?.checked_add(number(8)?)?;
+            Some(bytes <= data.len() + 4)
         };
         return fits() == Some(true);
     }
