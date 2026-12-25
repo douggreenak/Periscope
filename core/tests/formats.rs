@@ -429,3 +429,110 @@ fn printer_settings_are_not_drawn() {
     let with = format!("M201 X9000 Y9000 Z500 E10000\nM203 X500 Y500\n{moves}");
     assert_eq!(drawn("a.gcode", moves), drawn("a.gcode", with));
 }
+
+/// A TIFF of one strip from its tags, all of type "long", and its pixels.
+fn tiff(tags: &[(u16, u32)], colours: &[u16], pixels: &[u8]) -> Vec<u8> {
+    let count = tags.len() + 3;
+    let map_at = 8 + 2 + count * 12 + 4;
+    let pixels_at = map_at + colours.len() * 2;
+    let mut all: Vec<(u16, u16, u32, u32)> = tags.iter().map(|&(t, v)| (t, 4, 1, v)).collect();
+    all.push((273, 4, 1, pixels_at as u32));
+    all.push((279, 4, 1, pixels.len() as u32));
+    all.push((320, 3, colours.len() as u32, map_at as u32));
+    all.sort();
+    let mut d = b"II*\0\x08\0\0\0".to_vec();
+    d.extend((count as u16).to_le_bytes());
+    for (tag, kind, count, value) in all {
+        d.extend(tag.to_le_bytes());
+        d.extend(kind.to_le_bytes());
+        d.extend(count.to_le_bytes());
+        d.extend(value.to_le_bytes());
+    }
+    d.extend([0; 4]);
+    d.extend(colours.iter().flat_map(|c| c.to_le_bytes()));
+    d.extend(pixels);
+    d
+}
+
+#[test]
+fn tiffs_with_a_palette_or_zstandard() {
+    // Sixteen colours, of which 2 is orange and 15 blue.
+    let mut colours = [0u16; 48];
+    (colours[2], colours[16 + 2]) = (0xffff, 0x8000);
+    colours[32 + 15] = 0xffff;
+    let tags = |photometric| {
+        [
+            (256, 2),
+            (257, 1),
+            (258, 4),
+            (259, 1),
+            (262, photometric),
+            (277, 1),
+            (278, 1),
+        ]
+    };
+    let data = tiff(&tags(3), &colours, &[0x2f]);
+    assert_eq!(colour("p.tif", &data, 0, 0), [255, 128, 0, 255]);
+    assert_eq!(colour("p.tif", &data, 1, 0), [0, 0, 255, 255]);
+
+    // One raw block, saying it holds two bytes.
+    let packed = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 2, 0x11, 0, 0, 7, 200];
+    let tags = [
+        (256, 2),
+        (257, 1),
+        (258, 8),
+        (259, 50_000),
+        (262, 1),
+        (277, 1),
+        (278, 1),
+    ];
+    let data = tiff(&tags, &[0], &packed);
+    assert_eq!(colour("z.tif", &data, 1, 0), [200, 200, 200, 255]);
+}
+
+#[test]
+fn pictures_with_deep_colour_or_odd_names() {
+    let mut data = b"farbfeld\0\0\0\x01\0\0\0\x01".to_vec();
+    data.extend([0xff, 0xff, 0x80, 0x80, 0, 0, 0xff, 0xff]);
+    assert_eq!(colour("a.ff", &data, 0, 0), [255, 128, 0, 255]);
+    data.pop();
+    let (_dir, path) = file("cut.ff", &data);
+    assert!(decode(&path).is_err());
+
+    // Half the light is not half the number.
+    let hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x80\x00\x80";
+    let [r, g, b, a] = colour("a.hdr", hdr, 0, 0);
+    assert!(
+        r.abs_diff(188) <= 1 && r == g && b == 0 && a == 255,
+        "{r} {g} {b}"
+    );
+
+    // A bitmap as on the clipboard, with no header of a file.
+    let mut dib = vec![40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0];
+    dib.resize(40, 0);
+    dib.extend([1, 2, 3, 0]);
+    assert_eq!(colour("a.dib", &dib, 0, 0), [3, 2, 1, 255]);
+    // And one named as something else altogether.
+    let mut bmp = b"BM".to_vec();
+    bmp.extend([58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0]);
+    bmp.extend(&dib);
+    assert_eq!(colour("a.dcm", &bmp, 0, 0), [3, 2, 1, 255]);
+}
+
+#[test]
+fn hidden_files_are_shown_when_asked_for() {
+    let (dir, _) = file("seen.txt", "a");
+    std::fs::write(dir.path().join(".unseen.txt"), "b").unwrap();
+    let count = || {
+        periscope_core::Folder::open(dir.path())
+            .unwrap()
+            .files
+            .len()
+    };
+    if cfg!(unix) {
+        assert_eq!(count(), 1);
+        periscope_core::show_hidden(true);
+        assert_eq!(count(), 2);
+        periscope_core::show_hidden(false);
+    }
+}

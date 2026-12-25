@@ -60,7 +60,12 @@ impl Image {
 
 /// Decodes a picture, upright and ready to draw, in RGBA order.
 pub fn decode(path: &Path) -> Result<Image, Error> {
-    let picture = decode_any(path)?;
+    let picture = decode_any(path).or_else(|e| match e {
+        // The name may be wrong about what the file is. In a RAW file this would
+        // find only its thumbnail.
+        Error::Unsupported if !is_raw(path) => common(path),
+        e => Err(e),
+    })?;
     // Some damaged files parse cleanly into nothing at all.
     if picture.width == 0 || picture.height == 0 {
         return Err(failed("the picture is empty"));
@@ -97,14 +102,19 @@ fn decode_any(path: &Path) -> Result<Image, Error> {
                 .ok_or(Error::Unsupported)?;
             return Ok(finish(picture, None));
         }
+        "ff" => return farbfeld(path),
         _ => {}
     }
+    common(path)
+}
 
+/// The formats told apart by how the file starts.
+fn common(path: &Path) -> Result<Image, Error> {
     let reader = ImageReader::open(path)
         .and_then(|r| r.with_guessed_format())
         .map_err(failed)?;
     let Some(format) = reader.format() else {
-        return Err(Error::Unsupported);
+        return bare_bitmap(path);
     };
     if !format.reading_enabled() {
         return Err(Error::Unsupported);
@@ -124,7 +134,60 @@ fn decode_any(path: &Path) -> Result<Image, Error> {
     } else {
         None
     };
-    still(reader, None, icc)
+    match still(reader, None, icc) {
+        Err(Error::Unsupported) if format == ImageFormat::Tiff => {
+            let data = read_capped(path, MAX_BYTES)?;
+            let picture = std::panic::catch_unwind(|| crate::tiffs::read(data, MAX_BYTES));
+            let picture = picture.unwrap_or(None).ok_or(Error::Unsupported)?;
+            Ok(finish(picture, tiff_profile(path).as_deref()))
+        }
+        result => result,
+    }
+}
+
+/// A Windows bitmap without the header of a file, as on the clipboard.
+fn bare_bitmap(path: &Path) -> Result<Image, Error> {
+    let data = read_capped(path, MAX_BYTES)?;
+    // The size of the header, then one plane.
+    if !matches!(data.get(..4), Some([40 | 108 | 124, 0, 0, 0])) || data.get(12) != Some(&1) {
+        return Err(Error::Unsupported);
+    }
+    let data = std::io::Cursor::new(data);
+    let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(data)
+        .map_err(unsupported_or_failed)?;
+    if oversized(&decoder) {
+        return Err(failed("too large"));
+    }
+    let picture = DynamicImage::from_decoder(decoder).map_err(unsupported_or_failed)?;
+    Ok(finish(picture, None))
+}
+
+/// Farbfeld: a size, then 16 bits for each colour.
+fn farbfeld(path: &Path) -> Result<Image, Error> {
+    let data = read_capped(path, MAX_BYTES * 2)?;
+    let number = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let (Some(b"farbfeld"), Some(width), Some(height)) = (data.get(..8), number(8), number(12))
+    else {
+        return Err(Error::Unsupported);
+    };
+    let samples = &data[16..];
+    let wanted = u64::from(width) * u64::from(height) * 8;
+    if (samples.len() as u64) < wanted {
+        return Err(failed("the file is cut short"));
+    }
+    let samples = &samples[..wanted as usize];
+    let mut pixels = vec![0; samples.len() / 2];
+    let parts = pixels.par_chunks_mut(1 << 16);
+    parts
+        .zip(samples.par_chunks(1 << 17))
+        .for_each(|(to, from)| {
+            for (to, from) in to.iter_mut().zip(from.chunks_exact(2)) {
+                let v = u32::from(from[0]) << 8 | u32::from(from[1]);
+                *to = ((v * 255 + 32_895) >> 16) as u8;
+            }
+        });
+    let rgba = image::RgbaImage::from_raw(width, height, pixels).ok_or(Error::Unsupported)?;
+    Ok(finish(DynamicImage::ImageRgba8(rgba), None))
 }
 
 /// The TIFF decoder misses profiles stored as "undefined" bytes, which is how
@@ -349,19 +412,60 @@ pub(crate) fn finish(picture: DynamicImage, icc: Option<&[u8]>) -> Image {
     }
 }
 
+/// Linear light to sRGB, by looking up the leading bits of each number: its
+/// power of two and 1024 steps between that and the next. Working out the curve
+/// for each colour of each pixel took most of the time of opening such a file.
 fn encode_srgb(picture: DynamicImage) -> DynamicImage {
-    let mut float = picture.into_rgba32f();
-    for p in float.pixels_mut() {
-        for c in &mut p.0[..3] {
-            let v = c.clamp(0.0, 1.0);
-            *c = if v <= 0.003_130_8 {
-                v * 12.92
-            } else {
-                1.055 * v.powf(1.0 / 2.4) - 0.055
-            };
+    const SHIFT: u32 = 13;
+    /// Below this the result is black.
+    const LEAST: u32 = 0x3880_0000;
+    const ONE: u32 = 0x3f80_0000;
+    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (LEAST >> SHIFT..ONE >> SHIFT)
+            .map(|i| {
+                let v = f32::from_bits((i << SHIFT) + (1 << (SHIFT - 1)));
+                let v = if v <= 0.003_130_8 {
+                    v * 12.92
+                } else {
+                    1.055 * v.powf(1.0 / 2.4) - 0.055
+                };
+                (v * 255.0 + 0.5) as u8
+            })
+            .collect()
+    });
+    let encode = |v: f32| {
+        // Not a number counts as nothing.
+        if v >= 1.0 {
+            255
+        } else if v >= f32::from_bits(LEAST) {
+            table[((v.to_bits() - LEAST) >> SHIFT) as usize]
+        } else {
+            0
         }
-    }
-    DynamicImage::ImageRgba32F(float)
+    };
+    let alpha = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let (width, height) = (picture.width(), picture.height());
+    let (samples, channels) = match picture {
+        DynamicImage::ImageRgb32F(p) => (p.into_raw(), 3),
+        other => (other.into_rgba32f().into_raw(), 4),
+    };
+    let mut pixels = vec![255; width as usize * height as usize * 4];
+    pixels
+        .par_chunks_mut(4 << 14)
+        .zip(samples.par_chunks(channels << 14))
+        .for_each(|(to, from)| {
+            for (to, from) in to.chunks_exact_mut(4).zip(from.chunks_exact(channels)) {
+                for (to, &from) in to.iter_mut().zip(&from[..3]) {
+                    *to = encode(from);
+                }
+                if channels == 4 {
+                    to[3] = alpha(from[3]);
+                }
+            }
+        });
+    let rgba = image::RgbaImage::from_raw(width, height, pixels).unwrap_or_default();
+    DynamicImage::ImageRgba8(rgba)
 }
 
 /// Best effort: a profile that cannot be applied leaves the pixels as they are.

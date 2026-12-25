@@ -35,6 +35,7 @@ mod sai;
 mod scene;
 mod shapes;
 mod text;
+mod tiffs;
 mod update;
 
 pub use decode::{decode, Error, Frame, Image};

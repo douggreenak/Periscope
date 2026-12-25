@@ -2429,6 +2429,7 @@ dependencies = [
  "tar",
  "tempfile",
  "texture2ddecoder",
+ "tiff",
  "ureq",
  "zip",
  "zune-core",

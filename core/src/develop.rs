@@ -5,14 +5,16 @@ use std::path::Path;
 
 use image::{DynamicImage, GrayImage, RgbImage};
 use rawler::imgop::develop::{ProcessingStep, RawDevelop};
+use rawler::imgop::render::{render, DemosaicQuality, RenderOptions};
 use rawler::rawsource::RawSource;
 use rawler::Orientation;
 
 /// Larger than any camera's sensor. A damaged file can claim billions.
 const MAX_PIXELS: usize = 160_000_000;
 
-/// The developed picture in sRGB, turned the right way up.
-pub(crate) fn develop(path: &Path, data: &[u8]) -> Option<DynamicImage> {
+/// The developed picture in sRGB, turned the right way up. A `rough` one has half
+/// the width and height, and takes a fraction of the time.
+pub(crate) fn develop(path: &Path, data: &[u8], rough: bool) -> Option<DynamicImage> {
     // Only TIFF-like files, whose claimed sizes can be checked first. The RAW
     // library allocates whatever they say, and failing to would end the app.
     if !sizes_are_sane(data) {
@@ -32,7 +34,16 @@ pub(crate) fn develop(path: &Path, data: &[u8]) -> Option<DynamicImage> {
         let develop = RawDevelop::default()
             .without(ProcessingStep::Denoise)
             .without(ProcessingStep::Sharpen);
-        let rendered = develop.develop_image(raw).ok()?;
+        let quality = if rough {
+            DemosaicQuality::Preview
+        } else {
+            DemosaicQuality::default()
+        };
+        let options = RenderOptions {
+            demosaic: quality,
+            ..develop.render_options()
+        };
+        let rendered = render(raw, &options).ok()?;
         let (width, height) = (rendered.width as u32, rendered.height as u32);
         let bytes: Vec<u8> = rendered
             .data

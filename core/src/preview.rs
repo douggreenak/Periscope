@@ -216,7 +216,7 @@ pub(crate) fn raw(path: &Path) -> Result<Image, Error> {
     let open = |jpeg| file.open(jpeg, container_orientation(&file.data));
     match preview {
         Some(jpeg) if jpeg.long() >= GOOD_PREVIEW => open(jpeg),
-        _ => match develop(path, &file.data) {
+        _ => match develop(path, &file.data, false) {
             Some(picture) => Ok(finish(picture, None)),
             None => preview.map_or(Err(Error::Unsupported), open),
         },
@@ -239,6 +239,10 @@ pub fn quick(path: &Path) -> Result<(Image, bool), Error> {
         let file = Container::read(path)?;
         if let Some((picture, complete)) = quick_raw(&file) {
             return Ok((shrink_to_quick(picture)?, complete));
+        }
+        // The camera left nothing to show, and developing takes seconds.
+        if let Some(picture) = develop(path, &file.data, true) {
+            return Ok((shrink_to_quick(finish(picture, None))?, false));
         }
     } else if matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
         let file = Container::read(path)?;
@@ -327,6 +331,9 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
                     return shrink(picture, max);
                 }
             }
+        }
+        if let Some(picture) = develop(path, &file.data, true) {
+            return shrink(finish(picture, None), max);
         }
     } else if matches!(extension(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
         // The camera's own thumbnail is near the start: try without reading on.
