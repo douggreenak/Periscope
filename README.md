@@ -102,7 +102,7 @@ A file with an unknown extension, or none, is recognised by its contents. Camera
 RAW was checked against one public-domain sample from [raw.pixls.us](https://raw.pixls.us)
 for each of 27 formats, and five for CRW. ARW, CR2, CR3, DNG, ERF, MRW, NEF, NRW, ORF, PEF, RAF, RW2, RWL,
 SRW and X3F show the camera's preview. When that preview is under 1600 pixels or missing,
-as with the Hasselblad 3FR, Epson ERF and Olympus ORF samples, Periscope develops the
+as with the Hasselblad 3FR, Epson ERF, Olympus ORF, Minolta MRW and early Canon CRW samples, Periscope develops the
 picture from the sensor data itself. That is slower (about 2 s for 39 MP, 0.3 s for 7 MP on
 the development machine, with a rough version after 1 s) and plainer than the camera's own rendering.
 

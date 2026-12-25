@@ -1,5 +1,12 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 0.9.1
+
+- **Early Canon (CRW)** files open at full size. Those of some PowerShots came up as grey noise.
+- **Minolta (MRW)** files open at full size, not as the camera's 640x480 preview.
+- KTX2 textures with a single channel.
+- Linux says in plain words when the system cannot play a video or sound, instead of staying black.
+
 ## New in 0.9
 
 - **The keys you know** from Finder, Explorer and GNOME Files: copy, move, paste, duplicate, new

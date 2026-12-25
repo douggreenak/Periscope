@@ -71,12 +71,96 @@ fn turn(picture: &mut DynamicImage, orientation: Orientation) {
     }
 }
 
+/// Whether an early Canon file claims a camera's size, and lists no more than it
+/// could hold. The library takes a copy of every entry it reads.
+fn folders_are_sane(data: &[u8]) -> bool {
+    let short = |at: usize| Some(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]) as usize);
+    let long = |at: usize| Some(short(at)? | short(at + 2)? << 16);
+    let Some(start) = long(2) else {
+        return false;
+    };
+    let mut waiting = vec![(start, data.len(), 1)];
+    let (mut entries, mut copied) = (0, 0);
+    while let Some((start, end, depth)) = waiting.pop() {
+        // Where the list is stands in the last four bytes.
+        let Some(list) = end.checked_sub(4).and_then(long).map(|at| start + at) else {
+            continue;
+        };
+        for i in 0..short(list).unwrap_or(0) {
+            let at = list + 2 + i * 10;
+            let Some(tag) = short(at) else {
+                break;
+            };
+            let (from, length) = match tag >> 14 {
+                0 => match (long(at + 6), long(at + 2)) {
+                    (Some(from), Some(length)) => (start + from, length),
+                    _ => break,
+                },
+                1 => (at + 2, 8),
+                _ => break,
+            };
+            if from + length > data.len() {
+                break;
+            }
+            entries += 1;
+            copied += length;
+            if entries > 4096 || copied > data.len().saturating_mul(12) {
+                return false;
+            }
+            if tag & 0x3fff == 0x1031 {
+                let size = short(from + 2).zip(short(from + 4));
+                if size.is_none_or(|(width, height)| width * height > MAX_PIXELS) {
+                    return false;
+                }
+            }
+            if matches!(tag & 0x3800, 0x2800 | 0x3000) && depth < 10 {
+                waiting.push((from, from + length, depth + 1));
+            }
+        }
+    }
+    true
+}
+
+/// Whether the blocks at the start of a Minolta file lie inside it, and
+/// the size is a camera's. The library goes round for ever on a block whose length
+/// wraps around to nothing.
+fn blocks_are_sane(data: &[u8]) -> bool {
+    let number = |at: usize| -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(4)?)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?) as usize)
+    };
+    let Some(end) = number(4).filter(|&end| end < data.len()) else {
+        return false;
+    };
+    let mut at = 8;
+    while at < end + 8 {
+        match number(at + 4) {
+            Some(length) if length < data.len() => {
+                // The sensor's height and width, two bytes each.
+                if data[at..].starts_with(b"\0PRD") {
+                    let size = number(at + 16).unwrap_or(usize::MAX);
+                    if (size >> 16) * (size & 0xffff) > MAX_PIXELS {
+                        return false;
+                    }
+                }
+                at += length + 8;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Whether `data` is a TIFF-like file and no picture in it claims to be larger
 /// than a camera could make.
 fn sizes_are_sane(data: &[u8]) -> bool {
-    // The library reads no sizes from these before the check of the header.
+    // Early Canon and Minolta. The library allocates nothing for these before
+    // the check of the header.
     if crate::preview::is_ciff(data) {
-        return true;
+        return folders_are_sane(data);
+    }
+    if data.starts_with(b"\0MRM") {
+        return blocks_are_sane(data);
     }
     let little = match data.get(..4) {
         // Plain TIFF, then Olympus's and Panasonic's own markers.
@@ -139,4 +223,43 @@ fn sizes_are_sane(data: &[u8]) -> bool {
         waiting.extend(number(at + 2 + entries * 12, 4).filter(|&next| next != 0));
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_early_canon_file_with_an_absurd_size_is_refused() {
+        let file = |width: u16, entries: u16| {
+            let mut data = b"II\x1a\0\0\0HEAPCCDR".to_vec();
+            data.resize(26, 0);
+            for v in [34, width, 60000] {
+                data.extend(u16::to_le_bytes(v));
+            }
+            data.extend(entries.to_le_bytes());
+            for _ in 0..entries {
+                data.extend(0x1031u16.to_le_bytes());
+                data.extend(6u32.to_le_bytes());
+                data.extend(0u32.to_le_bytes());
+            }
+            data.extend(6u32.to_le_bytes());
+            data
+        };
+        assert!(super::folders_are_sane(&file(100, 1)));
+        assert!(!super::folders_are_sane(&file(60000, 1)));
+        assert!(!super::folders_are_sane(&file(100, 5000)));
+        assert!(!super::folders_are_sane(b"II"));
+    }
+
+    #[test]
+    fn a_minolta_block_that_never_ends_is_refused() {
+        let mut data = b"\0MRM\0\0\0\x40\0PRD\0\0\0\x18".to_vec();
+        data.resize(200, 0);
+        assert!(super::blocks_are_sane(&data));
+        data[24..28].copy_from_slice(&[0xff; 4]);
+        assert!(!super::blocks_are_sane(&data));
+        data[24..28].copy_from_slice(&[0; 4]);
+        data[12..16].copy_from_slice(&[0xff, 0xff, 0xff, 0xf8]);
+        assert!(!super::blocks_are_sane(&data));
+        assert!(!super::blocks_are_sane(b"\0MRM"));
+    }
 }
