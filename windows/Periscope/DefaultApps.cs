@@ -15,6 +15,8 @@ internal static class DefaultApps
     /// <summary>Types turned off. Windows opens a type that nothing else claims in
     /// whatever has offered to, so for these Periscope must not even offer.</summary>
     private const string Declined = @"Software\Periscope\Declined";
+    /// <summary>Types that Windows would not hand over.</summary>
+    private const string Refused = @"Software\Periscope\Refused";
     private static readonly string[] MenuKeys = { @"*\shell\Periscope", @"Directory\shell\Periscope", @"Directory\Background\shell\Periscope" };
 
     private static string Exe => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Periscope.exe");
@@ -66,6 +68,13 @@ internal static class DefaultApps
     public static bool IsOurs(string extension) =>
         extension.Length > 1 && Shell.ProgramId(extension) == Ours;
 
+    /// <summary>Whether Windows was asked for it and left it with another program.</summary>
+    public static bool IsHeld(string type)
+    {
+        using var refused = Registry.CurrentUser.OpenSubKey(Refused);
+        return refused?.GetValue(type) != null && !IsOurs("." + type);
+    }
+
     /// <summary>
     /// Makes Periscope the default for a type, or gives the type back. False if
     /// the user has picked its program, so that only they can change it.
@@ -101,6 +110,7 @@ internal static class DefaultApps
         }
         // It had no effect, so nothing is left behind.
         if (key.GetValue("") as string == Ours) GiveBack(key, before, type);
+        Set(Registry.CurrentUser, Refused, type, "");
         return false;
     }
 

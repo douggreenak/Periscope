@@ -56,6 +56,14 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.7,
         });
+        void OpenWindowsSettings()
+        {
+            Quietly(DefaultApps.Register);
+            Shell.DefaultAppSettings();
+        }
+        var link = new HyperlinkButton { Content = "Choose in Windows Settings instead", Padding = new Thickness(0) };
+        link.Click += (_, _) => OpenWindowsSettings();
+        panel.Children.Add(link);
         // Its own message would not wrap.
         var heldText = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 380, Margin = new Thickness(0, 0, 0, 12) };
         var held = new InfoBar
@@ -65,11 +73,7 @@ public sealed partial class MainWindow
             IsClosable = false,
             ActionButton = new Button { Content = "Open Windows Settings" },
         };
-        ((Button)held.ActionButton).Click += (_, _) =>
-        {
-            Quietly(DefaultApps.Register);
-            Shell.DefaultAppSettings();
-        };
+        ((Button)held.ActionButton).Click += (_, _) => OpenWindowsSettings();
         panel.Children.Add(held);
 
         // Held while switches are set to show how things are.
@@ -131,7 +135,9 @@ public sealed partial class MainWindow
             shows.Add(() =>
             {
                 var on = types.Count(t => DefaultApps.IsOurs("." + t));
-                whole.IsOn = on == types.Length;
+                // On once it has every type it can take, so that turning it off
+                // gives them back even when Windows holds on to some.
+                whole.IsOn = on > 0 && types.All(t => DefaultApps.IsOurs("." + t) || DefaultApps.IsHeld(t));
                 count.Text = on == 0 ? "" : $"{on} of {types.Length}";
             });
             // Hundreds of rows would be slow to make before they are wanted.

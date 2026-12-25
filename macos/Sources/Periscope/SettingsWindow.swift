@@ -298,18 +298,32 @@ private final class TypesPage: NSViewController, NSOutlineViewDataSource, NSOutl
 
     @objc private func ticked(_ sender: NSButton) {
         let item = outline.item(atRow: outline.row(for: sender))
-        let types: [String]
-        let toUs: Bool
         if let group = item as? Group {
-            types = group.types.map(\.ext)
-            // A group that is only partly ours is made wholly so.
-            toUs = !group.types.allSatisfy(\.ours)
+            let types = group.types.map(\.ext)
+            let ours = group.types.filter(\.ours).count
+            guard ours > 0, ours < types.count, let window = view.window else {
+                return change(types, toUs: ours == 0)
+            }
+            // Partly ours: either way may be meant.
+            let alert = NSAlert()
+            alert.messageText = "\(group.name): \(ours) of \(types.count) open in Periscope"
+            alert.informativeText = "macOS asks you to confirm each type that changes."
+            alert.addButton(withTitle: "Open the Rest in Periscope")
+            alert.addButton(withTitle: "Give Them All Back")
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { [weak self] answer in
+                switch answer {
+                case .alertFirstButtonReturn: self?.change(types, toUs: true)
+                case .alertSecondButtonReturn: self?.change(types, toUs: false)
+                default: self?.outline.reloadData()
+                }
+            }
         } else if let entry = item as? Entry {
-            types = [entry.ext]
-            toUs = !entry.ours
-        } else {
-            return
+            change([entry.ext], toUs: !entry.ours)
         }
+    }
+
+    private func change(_ types: [String], toUs: Bool) {
         busy = true
         outline.reloadData()
         Task { @MainActor in
