@@ -75,6 +75,8 @@ And everything else:
 | Folders | A way in |
 | Anything else | Its first 32 KB, as text or a hex dump |
 
+[docs/FILE-TYPES.md](docs/FILE-TYPES.md) lists about 500 file types and how well each is supported.
+
 A file with an unknown extension, or none, is recognised by its contents. Camera sidecar files
 (XMP, THM, AAE, DOP, PP3) beside a photo of the same name are left out of the list.
 
