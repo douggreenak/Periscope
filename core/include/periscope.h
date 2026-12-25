@@ -29,6 +29,8 @@ char *ps_text(const char *path);
 /* A 3D model or PDF held open. NULL if it is neither or is damaged. One thread
    at a time. */
 typedef struct PsScene PsScene;
+/* Whether the file is one that ps_scene_open reads. */
+int32_t ps_scene_is_for(const char *path);
 PsScene *ps_scene_open(const char *path);
 void ps_scene_free(PsScene *scene);
 /* Pages in a PDF; 0 for a model. */

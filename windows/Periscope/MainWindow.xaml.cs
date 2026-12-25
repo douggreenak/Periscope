@@ -843,7 +843,7 @@ public sealed partial class MainWindow : Window
                 ShowText(file, generation);
                 break;
             case Kind.Image:
-                if (Path.GetExtension(file).ToLowerInvariant() is ".stl" or ".obj" or ".3mf" or ".pdf")
+                if (Native.ps_scene_is_for(file) != 0)
                     OpenScene(file, generation);
                 else if (loader.QuickReady(file) is not { Complete: true })
                     LoadFull(generation);

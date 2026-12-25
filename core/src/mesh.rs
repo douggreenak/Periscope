@@ -10,49 +10,79 @@ use quick_xml::events::{BytesStart, Event};
 use rayon::prelude::*;
 
 use crate::decode::{failed, read_capped, Error, Frame, Image};
-use crate::folder::extension;
+use crate::format;
+use crate::models::{self, Drawing};
 
 /// About 360 MB of memory, and far more than any screen can show.
-const MAX_TRIANGLES: usize = 10_000_000;
-const MAX_FILE: u64 = 768 * 1024 * 1024;
+pub(crate) const MAX_TRIANGLES: usize = 10_000_000;
+pub(crate) const MAX_FILE: u64 = 768 * 1024 * 1024;
 
-type Point = [f32; 3];
-type Triangle = [Point; 3];
+pub(crate) type Point = [f32; 3];
+pub(crate) type Triangle = [Point; 3];
 
 pub(crate) struct Mesh {
     /// Y up, facing the viewer along +Z.
     triangles: Vec<Triangle>,
+    lines: Vec<[Point; 2]>,
     centre: Point,
     radius: f32,
+    /// A drawing on one plane, to be seen from straight above.
+    pub(crate) flat: bool,
 }
 
-pub(crate) fn is_model(path: &Path) -> bool {
-    matches!(extension(path).as_str(), "stl" | "obj" | "3mf")
+pub(crate) fn is_model(format: &str) -> bool {
+    matches!(format, "stl" | "obj" | "3mf") || models::EXTENSIONS.contains(&format)
 }
 
 impl Mesh {
     pub(crate) fn open(path: &Path) -> Result<Mesh, Error> {
-        let mut triangles = match extension(path).as_str() {
-            "stl" => stl(&read_capped(path, MAX_FILE)?)?,
-            "obj" => obj(&read_capped(path, MAX_FILE)?)?,
-            _ => three_mf(path)?,
-        };
+        let format = format::of(path);
         // Printing formats have Z up; OBJ follows the screen's Y.
-        if extension(path) != "obj" {
-            for p in triangles.iter_mut().flatten() {
+        let solid = |triangles, z_up| Drawing {
+            triangles,
+            z_up,
+            ..Default::default()
+        };
+        let Drawing {
+            mut triangles,
+            mut lines,
+            z_up,
+        } = match format.as_str() {
+            "stl" => solid(stl(&read_capped(path, MAX_FILE)?)?, true),
+            "obj" => solid(obj(&read_capped(path, MAX_FILE)?)?, false),
+            "3mf" => solid(three_mf(path)?, true),
+            _ => models::open(path, &format)?,
+        };
+        triangles.retain(|t| t.iter().flatten().all(|v| v.is_finite()));
+        if triangles.is_empty() && lines.is_empty() {
+            return Err(failed("there is nothing in it to draw"));
+        }
+        let mut heights = triangles
+            .iter()
+            .flatten()
+            .chain(lines.iter().flatten())
+            .map(|p| p[2]);
+        let first = heights.next().unwrap_or(0.0);
+        // Drawings are made to be seen from above, even with a little depth.
+        let flat = format == "dxf" || z_up && heights.all(|z| z == first);
+        if z_up && !flat {
+            for p in triangles
+                .iter_mut()
+                .flatten()
+                .chain(lines.iter_mut().flatten())
+            {
                 *p = [p[0], p[2], -p[1]];
             }
         }
-        triangles.retain(|t| t.iter().flatten().all(|v| v.is_finite()));
-        if triangles.is_empty() {
-            return Err(failed("the model has no surfaces"));
-        }
         let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for p in triangles.iter().flatten() {
+        for p in triangles.iter().flatten().chain(lines.iter().flatten()) {
             for i in 0..3 {
                 low[i] = low[i].min(p[i]);
                 high[i] = high[i].max(p[i]);
             }
+        }
+        if flat {
+            crop(&lines, &mut low, &mut high);
         }
         let centre = [0, 1, 2].map(|i| (low[i] + high[i]) / 2.0);
         let radius = [0, 1, 2]
@@ -66,8 +96,10 @@ impl Mesh {
         }
         Ok(Mesh {
             triangles,
+            lines,
             centre,
             radius,
+            flat,
         })
     }
 
@@ -123,15 +155,50 @@ impl Mesh {
                 band.push(i as u32);
             }
         }
+        // In pixels of the large picture, so that lines stay visible when a
+        // big picture is shown small.
+        let thick = if self.lines.len() > 50_000 && !self.flat {
+            // Dense paths would run together.
+            2
+        } else {
+            (w.min(h) as f32 / 650.0).clamp(2.0, 6.0) as usize
+        };
+        let strokes: Vec<[Point; 2]> = self
+            .lines
+            .par_iter()
+            .map(|l| [project(&l[0]), project(&l[1])])
+            .collect();
+        let mut strokes_in: Vec<Vec<u32>> = vec![Vec::new(); h.div_ceil(BAND)];
+        for (i, [a, b]) in strokes.iter().enumerate() {
+            let (top, bottom) = (a[1].min(b[1]) - 4.0, a[1].max(b[1]) + 4.0);
+            if bottom < 0.0 || top >= h as f32 || a[0].max(b[0]) < -4.0 || a[0].min(b[0]) > w as f32
+            {
+                continue;
+            }
+            let last = (bottom as usize).min(h - 1) / BAND;
+            for band in &mut strokes_in[top.max(0.0) as usize / BAND..=last] {
+                band.push(i as u32);
+            }
+        }
         let mut large = vec![0u8; w * h * 4];
         large
             .par_chunks_mut(w * BAND * 4)
-            .zip(bands.par_iter())
+            .zip(bands.par_iter().zip(strokes_in.par_iter()))
             .enumerate()
-            .for_each(|(band, (pixels, list))| {
+            .for_each(|(band, (pixels, (list, lines)))| {
                 let mut depth = vec![f32::MIN; pixels.len() / 4];
                 for &i in list {
                     fill(&projected[i as usize], band * BAND, w, pixels, &mut depth);
+                }
+                for &i in lines {
+                    stroke(
+                        &strokes[i as usize],
+                        thick,
+                        band * BAND,
+                        w,
+                        pixels,
+                        &mut depth,
+                    );
                 }
             });
 
@@ -156,6 +223,105 @@ impl Mesh {
                 pixels,
                 delay_ms: 0,
             }],
+        }
+    }
+}
+
+/// Leaves out of the opening view the odd stray shape far from a drawing,
+/// which would shrink the rest to a dot.
+fn crop(lines: &[[Point; 2]], low: &mut Point, high: &mut Point) {
+    if lines.len() < 20 {
+        return;
+    }
+    let middle = [0, 1].map(|axis| {
+        let mut at: Vec<f32> = lines.iter().map(|l| l[0][axis]).collect();
+        at.sort_unstable_by(f32::total_cmp);
+        (at[at.len() / 10], at[at.len() - 1 - at.len() / 10])
+    });
+    // Grows from the crowded middle to whatever lies within reach of it.
+    let mut view = middle;
+    let size = |v: &[(f32, f32); 2]| (v[0].1 - v[0].0).max(v[1].1 - v[1].0);
+    for _ in 0..64 {
+        let reach = size(&view) * 3.0;
+        let mut wider = view;
+        for p in lines.iter().flatten() {
+            if (0..2).all(|i| p[i] >= view[i].0 - reach && p[i] <= view[i].1 + reach) {
+                for i in 0..2 {
+                    wider[i] = (wider[i].0.min(p[i]), wider[i].1.max(p[i]));
+                }
+            }
+        }
+        if wider == view {
+            break;
+        }
+        view = wider;
+    }
+    let main = size(&view);
+    if main > 0.0 && (high[0] - low[0]).max(high[1] - low[1]) > main * 4.0 {
+        for i in 0..2 {
+            (low[i], high[i]) = view[i];
+        }
+    }
+}
+
+/// Draws the part of a line that falls in the band starting at row `top`. A
+/// line without length is a dot.
+fn stroke(
+    [a, b]: &[Point; 2],
+    thick: usize,
+    top: usize,
+    width: usize,
+    pixels: &mut [u8],
+    depth: &mut [f32],
+) {
+    let rows = pixels.len() / 4 / width;
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    // The stretch of the line, from 0 to 1, inside the band and the picture.
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for (start, change, low, high) in [
+        (a[0], d[0], -4.0, width as f32 + 4.0),
+        (a[1], d[1], top as f32 - 4.0, (top + rows) as f32 + 4.0),
+    ] {
+        if change.abs() < 1e-6 {
+            if start < low || start > high {
+                return;
+            }
+            continue;
+        }
+        let (p, q) = ((low - start) / change, (high - start) / change);
+        from = from.max(p.min(q));
+        to = to.min(p.max(q));
+    }
+    if from > to {
+        return;
+    }
+    let length = d[0].hypot(d[1]);
+    // Lines across the view are lighter, which tells the sides of a solid
+    // apart.
+    let across = if length > 0.0 {
+        (d[0] / length).abs()
+    } else {
+        1.0
+    };
+    let colour = [130.0, 165.0, 205.0].map(|c: f32| (c * (0.65 + 0.55 * across)) as u8);
+    let steps = (d[0].abs().max(d[1].abs()) * (to - from)).ceil().max(1.0) as usize;
+    for i in 0..=steps {
+        let t = from + (to - from) * i as f32 / steps as f32;
+        let (x, y) = (a[0] + d[0] * t, a[1] + d[1] * t);
+        // Slightly towards the viewer, to win over the face it edges.
+        let z = a[2] + d[2] * t + 1.0;
+        for spot in 0..thick * thick {
+            let half = (thick - 1) as f32 / 2.0;
+            let px = (x + (spot % thick) as f32 - half).floor();
+            let py = (y + (spot / thick) as f32 - half).floor();
+            if px < 0.0 || px >= width as f32 || py < top as f32 || py >= (top + rows) as f32 {
+                continue;
+            }
+            let at = (py as usize - top) * width + px as usize;
+            if z > depth[at] {
+                depth[at] = z;
+                pixels[at * 4..at * 4 + 4].copy_from_slice(&[colour[0], colour[1], colour[2], 255]);
+            }
         }
     }
 }
@@ -212,7 +378,7 @@ fn fill(t: &Triangle, top: usize, width: usize, pixels: &mut [u8], depth: &mut [
     }
 }
 
-fn too_many() -> Error {
+pub(crate) fn too_many() -> Error {
     failed("the model is too detailed to show")
 }
 

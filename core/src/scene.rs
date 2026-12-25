@@ -1,17 +1,17 @@
 //! Files drawn on demand: 3D models, which can be turned, and PDFs, which have
-//! pages. Also the pictures made for fonts and Fusion files.
+//! pages. Also the pictures made for fonts and design files.
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
-use crate::decode::{failed, finish, read_capped, Error, Frame, Image};
-use crate::folder::extension;
+use crate::decode::{failed, read_capped, Error, Frame, Image};
+use crate::format;
 use crate::mesh::{is_model, Mesh};
+use crate::previews;
 
 /// The view a model opens with.
 const YAW: f32 = 0.6;
 const PITCH: f32 = 0.5;
+const MAX_FONT: u64 = 64 * 1024 * 1024;
 const MAX_PDF: u64 = 512 * 1024 * 1024;
 /// The long side of a drawn page or model.
 const LONG: u32 = 2048;
@@ -25,11 +25,18 @@ pub enum Scene {
 pub struct ModelScene(Mesh);
 
 impl Scene {
+    /// Whether `path` is a model or a document, for [`Scene::open`].
+    pub fn is_for(path: &Path) -> bool {
+        let format = format::of(path);
+        format == "pdf" || is_model(&format)
+    }
+
     pub fn open(path: &Path) -> Result<Scene, Error> {
         std::panic::catch_unwind(|| {
-            if is_model(path) {
+            let format = format::of(path);
+            if is_model(&format) {
                 Ok(Scene::Model(Box::new(ModelScene(Mesh::open(path)?))))
-            } else if extension(path) == "pdf" {
+            } else if format == "pdf" {
                 let data = read_capped(path, MAX_PDF)?;
                 let pdf = hayro::hayro_syntax::Pdf::new(data)
                     .map_err(|_| failed("this PDF is damaged or password-protected"))?;
@@ -59,7 +66,15 @@ impl Scene {
         height: u32,
     ) -> Result<Image, Error> {
         match self {
-            Scene::Model(model) => Ok(model.0.render(yaw, pitch, zoom, width, height)),
+            Scene::Model(model) => {
+                // The apps start from the usual view; drawings start flat on.
+                let (yaw, pitch) = if model.0.flat {
+                    (yaw - YAW, pitch - PITCH)
+                } else {
+                    (yaw, pitch)
+                };
+                Ok(model.0.render(yaw, pitch, zoom, width, height))
+            }
             Scene::Pages(_) => Err(Error::Unsupported),
         }
     }
@@ -69,7 +84,7 @@ impl Scene {
     pub fn page(&self, index: usize, long: u32) -> Result<Image, Error> {
         let long = long.clamp(64, 4096);
         match self {
-            Scene::Model(model) => Ok(model.0.render(YAW, PITCH, 1.0, long, long * 3 / 4)),
+            Scene::Model(_) => self.view(YAW, PITCH, 1.0, long, long * 3 / 4),
             Scene::Pages(pdf) => {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page(pdf, index, long)))
                     .unwrap_or_else(|_| Err(failed("the page could not be drawn")))
@@ -116,39 +131,50 @@ fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image
 
 /// The picture for a file the core draws itself, or `None` if it is not one.
 pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
-    Some(match extension(path).as_str() {
-        "stl" | "obj" | "3mf" | "pdf" => Scene::open(path).and_then(|s| s.page(0, LONG)),
-        "f3d" | "f3z" => fusion(path),
-        "ttf" | "otf" | "ttc" => font(path),
+    let format = format::of(path);
+    Some(match format.as_str() {
+        "ttf" | "otf" | "ttc" | "woff" => font(path),
+        f if f == "pdf" || is_model(f) => Scene::open(path).and_then(|s| s.page(0, LONG)),
+        f if previews::EXTENSIONS.contains(&f) => previews::draw(path, f),
         _ => return None,
     })
 }
 
-/// Fusion files are zips that carry pictures of the design.
-fn fusion(path: &Path) -> Result<Image, Error> {
-    let file = File::open(path).map_err(failed)?;
-    let mut archive = zip::ZipArchive::new(BufReader::new(file)).map_err(failed)?;
-    let mut best: Option<(u64, String)> = None;
-    for i in 0..archive.len() {
-        let entry = archive.by_index_raw(i).map_err(failed)?;
-        let Ok(original) = entry.name().map(|n| n.into_owned()) else {
-            continue;
-        };
-        let name = original.to_ascii_lowercase();
-        let picture = name.ends_with(".png") || name.ends_with(".jpg");
-        if picture && name.contains("preview") && best.as_ref().is_none_or(|b| entry.size() > b.0) {
-            best = Some((entry.size(), original));
+/// The ordinary font inside a web font, whose tables are compressed one by one.
+fn unwrap_woff(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let long = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let count = u16::from_be_bytes(data.get(12..14)?.try_into().ok()?);
+    let mut font = data.get(4..8)?.to_vec();
+    font.extend(count.to_be_bytes());
+    // Three search hints that readers work out for themselves.
+    font.extend([0; 6]);
+    let mut body = Vec::new();
+    let start = 12 + usize::from(count) * 16;
+    for i in 0..usize::from(count) {
+        let entry = 44 + i * 20;
+        let (at, packed, size) = (long(entry + 4)?, long(entry + 8)?, long(entry + 12)?);
+        let table = data.get(at as usize..(at as usize).checked_add(packed as usize)?)?;
+        font.extend_from_slice(data.get(entry..entry + 4)?);
+        font.extend(long(entry + 16)?.to_be_bytes());
+        font.extend(((start + body.len()) as u32).to_be_bytes());
+        font.extend(size.to_be_bytes());
+        if packed < size {
+            flate2::read::ZlibDecoder::new(table)
+                .take(MAX_FONT)
+                .read_to_end(&mut body)
+                .ok()?;
+        } else {
+            body.extend_from_slice(table);
         }
+        if body.len() as u64 > MAX_FONT {
+            return None;
+        }
+        body.resize(body.len().next_multiple_of(4), 0);
     }
-    let (_, name) = best.ok_or_else(|| failed("this design holds no preview"))?;
-    let data = crate::text::entry(&mut archive, &name, 64 * 1024 * 1024).map_err(failed)?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
-        .with_guessed_format()
-        .map_err(failed)?;
-    reader.limits(limits);
-    Ok(finish(reader.decode().map_err(failed)?, None))
+    font.extend(body);
+    Some(font)
 }
 
 /// A sample of a font.
@@ -156,7 +182,11 @@ fn font(path: &Path) -> Result<Image, Error> {
     use resvg::{tiny_skia, usvg};
 
     let mut fonts = usvg::fontdb::Database::new();
-    fonts.load_font_data(read_capped(path, 64 * 1024 * 1024)?);
+    let mut data = read_capped(path, MAX_FONT)?;
+    if data.starts_with(b"wOFF") {
+        data = unwrap_woff(&data).ok_or_else(|| failed("the font is damaged"))?;
+    }
+    fonts.load_font_data(data);
     let family = fonts
         .faces()
         .next()

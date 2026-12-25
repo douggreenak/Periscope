@@ -32,8 +32,12 @@ Steps, in order. Each is a GitHub issue in the "0.4: file handler" milestone:
 
 All ten are built.
 
-Not in 0.4: copy, move and new folder; STEP and IGES geometry; colours and textures on
-models; listing inside 7z and RAR.
+0.5 added files recognised by their contents, previews stored in design files, STEP, IGES, DXF,
+G-code, PLY and glTF, more archives, and older documents, mail and databases.
+
+Not yet: copy, move and new folder; shaded faces for STEP and IGES; colours and textures on
+models; text in DXF drawings; the geometry inside DWG, Fusion, SolidWorks and other closed
+formats.
 
 ## Architecture
 

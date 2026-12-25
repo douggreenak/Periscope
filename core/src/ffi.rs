@@ -104,6 +104,12 @@ pub unsafe extern "C" fn ps_text(path: *const c_char) -> *mut c_char {
     c_text(crate::text(path))
 }
 
+/// Whether the file is a model, a drawing or a PDF, for `ps_scene_open`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_scene_is_for(path: *const c_char) -> i32 {
+    to_path(path).is_some_and(Scene::is_for) as i32
+}
+
 /// Opens a model or a PDF to draw on demand; null if it is neither or is
 /// damaged. Blocks. Use from one thread at a time.
 #[no_mangle]

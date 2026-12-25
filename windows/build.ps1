@@ -1,5 +1,5 @@
 # Builds the app into windows\build. Needs Rust (MSVC) and the .NET 8 SDK.
-param([string]$Version = '0.4.0')
+param([string]$Version = '0.5.0')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 cargo build --release -p periscope-core

@@ -57,18 +57,25 @@ And everything else:
 
 | Files | What you see |
 |---|---|
-| STL, OBJ, 3MF | The model, shaded in one colour. Drag to turn, scroll to zoom |
-| F3D, F3Z (Fusion) | The preview picture Fusion stored in the file, not the model |
-| PDF | Its pages |
-| TTF, OTF, TTC | A sample of the font |
+| STL, OBJ, 3MF, PLY, OFF, AMF, glTF, GLB | The model, shaded in one colour. Drag to turn, scroll to zoom |
+| STEP, IGES | The model's edges, as lines, with assemblies put together |
+| DXF | The drawing in one colour, without its text and dimensions |
+| G-code | The path of the nozzle or cutter |
+| DWG, SolidWorks, Inventor, Fusion (F3D), FreeCAD, SketchUp, Blender | The preview picture stored in the file, if there is one |
+| EPS, Krita, OpenRaster, Sketch, Pages, Numbers, Keynote | The same |
+| PDF, Illustrator | Its pages |
+| TTF, OTF, TTC, WOFF | A sample of the font |
 | Audio | A player |
 | Text and code | The text, up to the first 1 MB |
-| DOCX, ODT, XLSX, PPTX | The words, without layout |
-| ZIP, TAR, TAR.GZ | A list of what is inside |
+| Word, Excel, PowerPoint (old and new), OpenDocument, RTF, EPUB | The words, without layout |
+| EML, MSG | The message and the names of its attachments |
+| SQLite | Its tables, with the first 50 rows of each |
+| ZIP, 7z, RAR, TAR, ISO, CAB, DEB, RPM, CPIO | A list of what is inside |
+| GZ, BZ2, XZ, ZST | What is inside, or a list if that is a TAR |
 | Folders | A way in |
 | Anything else | Its first 32 KB, as text or a hex dump |
 
-STEP and IGES models show as text, and 7z and RAR archives are not listed. Camera sidecar files
+A file with an unknown extension, or none, is recognised by its contents. Camera sidecar files
 (XMP, THM, AAE, DOP, PP3) beside a photo of the same name are left out of the list.
 
 "Yes" for Linux depends on the system's image loaders and GStreamer plugins.

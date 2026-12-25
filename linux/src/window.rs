@@ -971,7 +971,7 @@ impl Viewer {
             MediaKind::Text => self.show_text(path, generation),
             MediaKind::Folder => {}
             MediaKind::Image => {
-                if is_scene(&path) {
+                if Scene::is_for(&path) {
                     self.open_scene(path, generation);
                 } else if !matches!(self.loader.quick_ready(&path), Some((_, true))) {
                     self.load_full(generation);
@@ -1644,15 +1644,6 @@ impl Viewer {
         });
         self.canvas.add_controller(double);
     }
-}
-
-/// A model or PDF, which stays open after its first picture.
-fn is_scene(path: &Path) -> bool {
-    path.extension().is_some_and(|e| {
-        ["stl", "obj", "3mf", "pdf"]
-            .iter()
-            .any(|x| e.eq_ignore_ascii_case(x))
-    })
 }
 
 /// Runs off the main thread. Formats the core cannot read go to the system's

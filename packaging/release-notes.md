@@ -1,12 +1,13 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
-## New in 0.4
+## New in 0.5
 
-- **Opens any file**: 3D models (STL, OBJ, 3MF), Fusion previews (F3D), PDF, fonts, audio,
-  text and code, office documents, archive listings, and a hex view for the rest.
-- **Folders** are listed and can be opened. **Photos and Videos Only** hides everything else.
-- **Full screen** button. The thumbnail row hides until the pointer nears the bottom, and the
-  arrow keys keep working.
+- **More models and drawings**: STEP and IGES (as edges), DXF, G-code paths, PLY, OFF, AMF, glTF.
+- **Previews stored in** DWG, SolidWorks, Inventor, Blender, FreeCAD, SketchUp, EPS, Krita and
+  others.
+- **More archives**: 7z, RAR, ISO, CAB, DEB, RPM, and BZ2, XZ and ZST files.
+- **More documents**: Word, Excel and PowerPoint from before 2007, RTF, EPUB, email, SQLite.
+- Files with an unknown extension, or none, are recognised by their contents.
 
 ## Which file
 

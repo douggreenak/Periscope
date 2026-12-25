@@ -395,7 +395,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         case .folder:
             break
         case .image:
-            if ["stl", "obj", "3mf", "pdf"].contains(url.pathExtension.lowercased()) {
+            if Scene.isFor(url) {
                 openScene(url, generation)
             } else if loader.quickReady(url)?.complete != true {
                 loadFull(generation)

@@ -23,6 +23,7 @@ internal static unsafe class Native
 
     [DllImport(Dll)] public static extern IntPtr ps_folder_open_sorted([MarshalAs(Utf8)] string path, int sort, int descending, int mediaOnly);
     [DllImport(Dll)] private static extern IntPtr ps_text([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern int ps_scene_is_for([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern IntPtr ps_scene_open([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern void ps_scene_free(IntPtr scene);
     [DllImport(Dll)] public static extern nuint ps_scene_pages(IntPtr scene);

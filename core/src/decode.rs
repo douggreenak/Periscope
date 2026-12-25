@@ -8,7 +8,6 @@ use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rayon::prelude::*;
 
-use crate::folder::extension;
 use crate::pixels::{orient, premultiply, rgb_to_rgba};
 use crate::preview::{is_raw, raw};
 
@@ -73,7 +72,7 @@ fn decode_any(path: &Path) -> Result<Image, Error> {
     if let Some(drawn) = crate::scene::draw(path) {
         return drawn;
     }
-    let ext = extension(path);
+    let ext = crate::format::of(path);
     if ext == "svg" || ext == "svgz" {
         return svg(path);
     }

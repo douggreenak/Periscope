@@ -112,6 +112,9 @@ final class Scene: @unchecked Sendable {
     let queue = DispatchQueue(label: "scene", qos: .userInitiated)
     let pages: Int
 
+    /// Whether the file is one that can be turned or paged through.
+    static func isFor(_ url: URL) -> Bool { ps_scene_is_for(url.path) != 0 }
+
     init?(_ url: URL) {
         guard let handle = ps_scene_open(url.path) else { return nil }
         self.handle = handle

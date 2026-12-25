@@ -1,15 +1,20 @@
 //! Shared core of Periscope: folder browsing, image decoding and caching.
 
+mod archives;
 mod decode;
 mod develop;
 mod disk;
+mod documents;
 mod ffi;
 mod folder;
+mod format;
 mod info;
 mod loader;
 mod mesh;
+mod models;
 mod pixels;
 mod preview;
+mod previews;
 mod psd;
 mod scene;
 mod text;

@@ -8,12 +8,12 @@ use std::path::Path;
 
 use quick_xml::events::Event;
 
-use crate::folder::{extension, natural_cmp};
+use crate::folder::natural_cmp;
 
 /// Text views slow to a crawl beyond this.
-const MAX_TEXT: usize = 1024 * 1024;
+pub(crate) const MAX_TEXT: usize = 1024 * 1024;
 const MAX_HEX: usize = 32 * 1024;
-const MAX_ENTRIES: usize = 5000;
+pub(crate) const MAX_ENTRIES: usize = 5000;
 /// Most of an office document's XML is markup, so more of it is read.
 const MAX_XML: u64 = 32 * 1024 * 1024;
 
@@ -28,21 +28,13 @@ fn read(path: &Path) -> io::Result<String> {
     if path.is_dir() {
         return folder(path);
     }
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase();
-    let listed = match extension(path).as_str() {
-        "docx" | "odt" | "odp" | "ods" | "pptx" | "xlsx" => office(path).ok(),
-        "tar" => Some(tar(File::open(path)?)?),
-        "tgz" => Some(tar(flate2::read::GzDecoder::new(File::open(path)?))?),
-        "gz" if name.ends_with(".tar.gz") => {
-            Some(tar(flate2::read::GzDecoder::new(File::open(path)?))?)
-        }
-        _ => None,
+    let format = crate::format::of(path);
+    let listed = match format.as_str() {
+        "docx" | "odt" | "odp" | "ods" | "pptx" | "xlsx" | "xlsm" => Some(office(path, &format)),
+        _ => crate::archives::list(path, &format).or_else(|| crate::documents::read(path, &format)),
     };
-    if let Some(listed) = listed {
+    // Whatever cannot be read as what it claims to be is shown as it is.
+    if let Some(Ok(listed)) = listed {
         return Ok(listed);
     }
 
@@ -74,6 +66,15 @@ fn read(path: &Path) -> io::Result<String> {
         }
         None => hex(&data, size),
     })
+}
+
+/// Contents from inside something else, of which the full size is not known.
+pub(crate) fn show(data: &[u8], cut: bool) -> String {
+    let mut out = decode(data, cut).unwrap_or_else(|| hex(data, data.len() as u64));
+    if cut {
+        out.push_str("\n\n… only the start is shown.");
+    }
+    out
 }
 
 /// `data` as text, if that is what it is.
@@ -156,7 +157,7 @@ fn hex(data: &[u8], size: u64) -> String {
 }
 
 /// Names and sizes, one to a line.
-fn listing(title: String, mut rows: Vec<(String, Option<u64>)>) -> String {
+pub(crate) fn listing(title: String, mut rows: Vec<(String, Option<u64>)>) -> String {
     let total = rows.len();
     rows.truncate(MAX_ENTRIES);
     let mut out = format!("{title}\n\n");
@@ -205,7 +206,7 @@ fn zip_listing(path: &Path) -> io::Result<String> {
     Ok(listing(title, rows))
 }
 
-fn tar(reader: impl Read) -> io::Result<String> {
+pub(crate) fn tar(reader: impl Read) -> io::Result<String> {
     let mut archive = tar::Archive::new(reader);
     let mut rows = Vec::new();
     // Reading stops here so that a huge compressed archive cannot stall.
@@ -228,19 +229,18 @@ fn tar(reader: impl Read) -> io::Result<String> {
 }
 
 /// The words of a Word, Excel, PowerPoint or OpenDocument file.
-fn office(path: &Path) -> io::Result<String> {
+fn office(path: &Path, ext: &str) -> io::Result<String> {
     let mut archive = zip::ZipArchive::new(BufReader::new(File::open(path)?))?;
-    let ext = extension(path);
     let mut parts: Vec<String> = archive
         .file_names()
         .filter_map(Result::ok)
         .filter(|n| {
             let in_folder =
                 |f: &str| n.starts_with(f) && n.ends_with(".xml") && !n.contains("/_rels/");
-            match ext.as_str() {
+            match ext {
                 "docx" => *n == "word/document.xml",
                 "pptx" => in_folder("ppt/slides/"),
-                "xlsx" => *n == "xl/sharedStrings.xml" || in_folder("xl/worksheets/"),
+                "xlsx" | "xlsm" => *n == "xl/sharedStrings.xml" || in_folder("xl/worksheets/"),
                 _ => *n == "content.xml",
             }
         })
