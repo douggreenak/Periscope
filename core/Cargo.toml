@@ -40,10 +40,13 @@ cab = "0.6.0"
 ruzstd = "0.9.1"
 lzma-rust2 = "0.27.0"
 calamine = "0.41.0"
-sevenz-rust2 = { version = "0.30.0", default-features = false }
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["compress"] }
 bzip2 = "0.6.1"
 jxr = "0.5.3"
 rar-reader = "0.1.0"
+zune-jpegxl = "0.5"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+png = "0.18"
 
 [dev-dependencies]
 moxcms = "0.9"

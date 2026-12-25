@@ -7,7 +7,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::bytes::Bytes;
-use crate::text::MAX_TEXT;
+use crate::text::max_text;
 
 pub(crate) const EXTENSIONS: &[&str] = &[
     "exe", "dll", "sys", "so", "o", "dylib", "class", "wasm", "lnk", "torrent", "plist", "dbf",
@@ -737,7 +737,7 @@ fn plist(d: &[u8]) -> Option<String> {
         }
         fn write(&mut self, i: usize, depth: usize, out: &mut String) -> Option<()> {
             self.written += 1;
-            if depth > 40 || self.written > 200_000 || out.len() > MAX_TEXT {
+            if depth > 40 || self.written > 200_000 || out.len() > max_text() {
                 return None;
             }
             let at = self.number(
@@ -954,7 +954,7 @@ fn pickle(d: &[u8]) -> Option<String> {
             }
             _ => return None,
         }
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             break;
         }
     }
@@ -1006,7 +1006,7 @@ fn dbf(d: &[u8]) -> Option<String> {
             .collect();
         out.push_str(&cells.join("\t"));
         out.push('\n');
-        if out.len() > MAX_TEXT / 2 {
+        if out.len() > max_text() / 2 {
             out.push_str("… cut off here.");
             break;
         }
@@ -1152,7 +1152,7 @@ fn mat(d: &[u8]) -> Option<String> {
         };
         out.push_str(&row().unwrap_or_default());
         at = at.checked_add(8)?.checked_add(size as usize)?;
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             break;
         }
     }
@@ -1393,7 +1393,7 @@ fn hdf5(d: &[u8]) -> Option<String> {
         }
 
         fn object(&mut self, at: usize, name: &str, depth: usize) -> Option<()> {
-            if depth > 30 || self.out.len() > MAX_TEXT || !self.seen.insert(at) {
+            if depth > 30 || self.out.len() > max_text() || !self.seen.insert(at) {
                 return None;
             }
             let d = self.d;
@@ -1587,7 +1587,7 @@ fn events(d: &[u8]) -> Option<String> {
         let mut p = at + 512;
         while p + 24 < at + 65536 && d.le32(p) == Some(0x2a2a) {
             count += 1;
-            if out.len() < MAX_TEXT / 2 {
+            if out.len() < max_text() / 2 {
                 // Windows counts tenths of microseconds from 1601.
                 let time = (d.le64(p + 16)? / 10_000_000) as i64 - 11_644_473_600;
                 let _ = writeln!(out, "{:<11}{}", d.le64(p + 8)?, date(time));
@@ -1607,7 +1607,7 @@ fn capture(d: &[u8]) -> Option<String> {
     let mut count = 0u64;
     let mut packet = |time: f64, link: u32, size: u32, data: &[u8]| {
         count += 1;
-        if out.len() < MAX_TEXT / 2 {
+        if out.len() < max_text() / 2 {
             let _ = writeln!(
                 out,
                 "{} {size:>6}  {}",
@@ -2130,7 +2130,7 @@ fn arrow(d: &[u8]) -> Option<String> {
 }
 
 fn arrow_field(f: Flat, depth: usize, out: &mut String) {
-    if depth > 20 || out.len() > MAX_TEXT {
+    if depth > 20 || out.len() > max_text() {
         return;
     }
     let detail = |n: usize| {

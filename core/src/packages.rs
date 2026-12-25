@@ -5,7 +5,7 @@ use std::io::{self, BufReader, Read};
 use std::path::Path;
 
 use crate::bytes::Bytes;
-use crate::text::{listing, MAX_ENTRIES, MAX_TEXT};
+use crate::text::{listing, max_text, MAX_ENTRIES};
 
 pub(crate) const EXTENSIONS: &[&str] = &[
     "lz", "lzma", "lz4", "br", "z", "arj", "lzh", "lha", "ace", "zoo", "sit", "squashfs", "snap",
@@ -77,14 +77,14 @@ fn compressed(path: &Path, format: &str) -> Option<String> {
         })
     };
     let mut start = Vec::new();
-    let _ = open()?.take(MAX_TEXT as u64).read_to_end(&mut start);
+    let _ = open()?.take(max_text() as u64).read_to_end(&mut start);
     if start.is_empty() {
         return None;
     }
     if start.get(257..262) == Some(b"ustar") {
         return crate::text::tar(open()?).ok();
     }
-    Some(crate::text::show(&start, start.len() == MAX_TEXT))
+    Some(crate::text::show(&start, start.len() == max_text()))
 }
 
 /// What `compress` writes: codes that grow from nine bits, in groups of eight.

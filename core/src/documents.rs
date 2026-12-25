@@ -10,7 +10,7 @@ use calamine::Reader as _;
 use quick_xml::events::Event;
 
 use crate::models::base64;
-use crate::text::{entry, MAX_TEXT};
+use crate::text::{entry, max_text};
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
@@ -135,7 +135,7 @@ fn word(path: &Path) -> io::Result<String> {
         } else if let Some(d) = main.get(place_at..place_at.saturating_add(letters * 2)) {
             text.push_str(&utf16(d));
         }
-        if text.len() > MAX_TEXT {
+        if text.len() > max_text() {
             break;
         }
     }
@@ -177,7 +177,7 @@ fn sheets(path: &Path) -> io::Result<String> {
                 let _ = write!(out, "{cell}");
             }
             out.push('\n');
-            if out.len() > MAX_TEXT {
+            if out.len() > max_text() {
                 out.push_str("… cut off here.");
                 return Ok(out);
             }
@@ -214,7 +214,7 @@ fn slides(path: &Path) -> io::Result<String> {
             };
             out.push_str(&text.replace(['\r', '\u{b}'], "\n"));
             out.push_str("\n\n");
-            if out.len() > MAX_TEXT {
+            if out.len() > max_text() {
                 break;
             }
         }
@@ -263,8 +263,9 @@ fn rtf(data: &[u8]) -> String {
     // follow each Unicode one for older readers.
     let mut groups = vec![(true, 1usize)];
     let mut skip = 0;
+    let mut half = 0;
     let mut at = 0;
-    while at < data.len() && out.len() < MAX_TEXT {
+    while at < data.len() && out.len() < max_text() {
         let c = data[at];
         at += 1;
         let (shown, follow) = *groups.last().unwrap_or(&(true, 1));
@@ -335,7 +336,18 @@ fn rtf(data: &[u8]) -> String {
                     b"u" => {
                         let code = number.unwrap_or(0).rem_euclid(65536) as u32;
                         if shown {
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                            // What does not fit in 16 bits comes in two halves.
+                            if (0xdc00..0xe000).contains(&code) && half != 0 {
+                                let whole = 0x10000 + ((half - 0xd800) << 10) + (code - 0xdc00);
+                                out.push(char::from_u32(whole).unwrap_or('\u{fffd}'));
+                            } else if !(0xd800..0xdc00).contains(&code) {
+                                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                            }
+                            half = if (0xd800..0xdc00).contains(&code) {
+                                code
+                            } else {
+                                0
+                            };
                         }
                         skip = follow;
                     }
@@ -400,7 +412,7 @@ pub(crate) fn html(source: &str) -> String {
             "/td" | "/th" => out.push('\t'),
             _ => {}
         }
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             return out;
         }
     }
@@ -509,7 +521,7 @@ fn epub(path: &Path) -> io::Result<String> {
         };
         out.push_str(html(&String::from_utf8_lossy(&page)).trim());
         out.push_str("\n\n");
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             out.push_str("… cut off here.");
             break;
         }
@@ -673,7 +685,7 @@ impl<'a> Part<'a> {
             }
             return;
         }
-        if !(kind.is_empty() || kind.starts_with("text/")) || out.len() > MAX_TEXT {
+        if !(kind.is_empty() || kind.starts_with("text/")) || out.len() > max_text() {
             return;
         }
         let encoding = self.get("content-transfer-encoding").to_ascii_lowercase();
@@ -905,7 +917,7 @@ fn sqlite(path: &Path) -> io::Result<String> {
             let _ = writeln!(out, "… the first {MAX_ROWS} rows shown.");
         }
         out.push('\n');
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             break;
         }
     }

@@ -439,6 +439,63 @@ pub unsafe extern "C" fn ps_update_download(
     c_text(text)
 }
 
+/// The formats a file can be saved in, as lines of "id<TAB>name<TAB>bytes to
+/// download first". Reads a little of the file.
+#[no_mangle]
+pub unsafe extern "C" fn ps_export_targets(path: *const c_char) -> *mut c_char {
+    let targets = to_path(path).map(crate::targets).unwrap_or_default();
+    let lines: Vec<String> = targets
+        .iter()
+        .map(|t| format!("{}\t{}\t{}", t.id, t.name, t.download))
+        .collect();
+    c_text(lines.join("\n"))
+}
+
+/// Saves `path` in `folder` as the format `id`. status: 0 = ok, with the new
+/// file's path, 2 = failed, with why. Blocks; `progress` is called on the same
+/// thread, out of 1000.
+#[no_mangle]
+pub unsafe extern "C" fn ps_export(
+    loader: *const Loader,
+    path: *const c_char,
+    id: *const c_char,
+    folder: *const c_char,
+    progress: PsProgress,
+    context: *mut c_void,
+    status: *mut i32,
+) -> *mut c_char {
+    let result = match (loader.as_ref(), to_path(path), text_of(id), to_path(folder)) {
+        (Some(loader), Some(path), Some(id), Some(folder)) => {
+            loader.export(path, id, folder, &mut |done| {
+                progress.is_none_or(|report| report(context, (done * 1000.0) as u64, 1000) != 0)
+            })
+        }
+        _ => Err("nothing to export".to_string()),
+    };
+    let (code, text) = match result {
+        Ok(path) => (0, path.to_string_lossy().into_owned()),
+        Err(e) => (2, e),
+    };
+    if let Some(status) = status.as_mut() {
+        *status = code;
+    }
+    c_text(text)
+}
+
+/// How many exports are under way.
+#[no_mangle]
+pub unsafe extern "C" fn ps_exporting(loader: *const Loader) -> usize {
+    loader.as_ref().map_or(0, Loader::exporting)
+}
+
+/// Stops them all, for the app to close.
+#[no_mangle]
+pub unsafe extern "C" fn ps_export_stop(loader: *const Loader) {
+    if let Some(loader) = loader.as_ref() {
+        loader.stop_exports();
+    }
+}
+
 unsafe fn text_of<'a>(text: *const c_char) -> Option<&'a str> {
     if text.is_null() {
         return None;

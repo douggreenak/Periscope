@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
@@ -22,6 +23,8 @@ const QUICK_BYTES: usize = 384 * 1024 * 1024;
 /// The system's own decoder, for formats the core leaves to it. Given a path and
 /// the longest side wanted, it returns pixels in the loader's order.
 pub type Fallback = Box<dyn Fn(&Path, u32) -> Option<Image> + Send + Sync>;
+/// The longest side to ask of it for the picture at its full size.
+pub const FULL: u32 = 16_384;
 const WORKERS: usize = 2;
 /// Pictures being decoded at once for the screen. A second one lets the newest
 /// request start without waiting for the one it replaced.
@@ -77,6 +80,9 @@ struct Shared {
 /// Decodes pictures, remembers recent ones and reads neighbours ahead of time.
 pub struct Loader {
     shared: Arc<Shared>,
+    /// Exports under way, and whether they were all told to stop.
+    exporting: AtomicUsize,
+    stop: AtomicBool,
 }
 
 impl Loader {
@@ -97,7 +103,11 @@ impl Loader {
             let shared = shared.clone();
             std::thread::spawn(move || reader(&shared));
         }
-        Loader { shared }
+        Loader {
+            shared,
+            exporting: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+        }
     }
 
     /// Sets the decoder for what the core cannot read. Only the first counts.
@@ -139,6 +149,43 @@ impl Loader {
             state.latest
         };
         self.shared.load(path, Some(ticket))
+    }
+
+    /// Saves a file in another format; see [`crate::export()`]. Pictures that the
+    /// core cannot read go through the system's decoder. Blocks.
+    pub fn export(
+        &self,
+        path: &Path,
+        id: &str,
+        folder: &Path,
+        progress: crate::Progress,
+    ) -> Result<PathBuf, String> {
+        let system = |path: &Path| {
+            let image = self.shared.fallback.get()?(path, FULL)?;
+            // Swapping twice gives the usual order again.
+            Some(self.shared.ordered(image))
+        };
+        self.exporting.fetch_add(1, Ordering::SeqCst);
+        let result = crate::export(path, id, folder, Some(&system), &mut |done| {
+            !self.stop.load(Ordering::SeqCst) && progress(done)
+        });
+        self.exporting.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    /// How many exports are under way.
+    pub fn exporting(&self) -> usize {
+        self.exporting.load(Ordering::SeqCst)
+    }
+
+    /// Stops them all, for the app to close, and waits a moment for them to
+    /// clear up after themselves.
+    pub fn stop_exports(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let start = Instant::now();
+        while self.exporting() > 0 && start.elapsed().as_secs() < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// How many threads are worth making thumbnails on.

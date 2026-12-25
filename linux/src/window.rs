@@ -10,6 +10,7 @@ use periscope_core::{kind_of, Error, Folder, Image, Loader, MediaKind, Scene};
 
 use crate::browser::Browser;
 use crate::canvas::{Canvas, Turn};
+use crate::export;
 use crate::settings::{sort_from_name, sort_name, Settings};
 use crate::update;
 
@@ -52,7 +53,9 @@ pub struct Viewer {
     drawing: Cell<bool>,
     redraw: Cell<bool>,
     status: adw::StatusPage,
-    toasts: adw::ToastOverlay,
+    pub(crate) toasts: adw::ToastOverlay,
+    /// A row for each export under way.
+    pub(crate) exports: gtk::Box,
     browser: Browser,
     pub(crate) settings: RefCell<Settings>,
     /// The folder being shown, and the watch on it.
@@ -153,6 +156,7 @@ impl Viewer {
         menu.append_section(
             None,
             &section(&[
+                ("Export…", "win.export"),
                 ("Copy", "win.copy"),
                 ("Rename…", "win.rename"),
                 ("Open With…", "win.open-with"),
@@ -176,6 +180,11 @@ impl Viewer {
             "view-fullscreen-symbolic",
             "Full Screen (F)",
             "win.fullscreen",
+        ));
+        header.pack_end(&button(
+            "document-save-as-symbolic",
+            "Export (Ctrl+E)",
+            "win.export",
         ));
         header.pack_end(&button(
             "user-trash-symbolic",
@@ -279,6 +288,9 @@ impl Viewer {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&split));
+        let exports = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        exports.set_visible(false);
+        view.add_bottom_bar(&exports);
         view.add_bottom_bar(&browser.strip);
 
         let window = adw::ApplicationWindow::builder()
@@ -339,6 +351,7 @@ impl Viewer {
             redraw: Cell::new(false),
             status,
             toasts,
+            exports,
             browser,
             settings: RefCell::new(settings),
             folder: RefCell::default(),
@@ -379,6 +392,9 @@ impl Viewer {
         viewer.window.connect_close_request(move |_| {
             if let Some(v) = weak.upgrade() {
                 v.save_settings();
+                if !export::may_close(&v) {
+                    return glib::Propagation::Stop;
+                }
             }
             glib::Propagation::Proceed
         });
@@ -734,6 +750,7 @@ impl Viewer {
             ("F2", "Rename"),
             ("Delete", "Move to Trash"),
             ("Ctrl+O, Ctrl+C", "Open, copy"),
+            ("Ctrl+E", "Export to another format"),
         ] {
             let row = adw::ActionRow::new();
             row.set_title(what);
@@ -761,6 +778,10 @@ impl Viewer {
             let to = (stream.timestamp() + seconds * 1_000_000).clamp(0, stream.duration().max(0));
             stream.seek(to);
         }
+    }
+
+    pub(crate) fn loader(&self) -> Arc<Loader> {
+        self.loader.clone()
     }
 
     pub(crate) fn current(&self) -> Option<PathBuf> {
@@ -826,6 +847,7 @@ impl Viewer {
             "rotate",
             "trash",
             "copy",
+            "export",
             "show-in-files",
             "rename",
             "open-with",
@@ -1488,6 +1510,7 @@ impl Viewer {
             v.show_details();
         });
         self.add_action("copy", |v| v.copy());
+        self.add_action("export", export::open);
         self.add_action("fullscreen", |v| {
             v.window.set_fullscreened(!v.window.is_fullscreen())
         });
@@ -1528,6 +1551,7 @@ impl Viewer {
                     Key::f | Key::F11 => "fullscreen",
                     Key::question | Key::F1 => "shortcuts",
                     Key::o if ctrl => "open",
+                    Key::e if ctrl => "export",
                     Key::q | Key::w if ctrl => {
                         v.window.close();
                         return glib::Propagation::Stop;
@@ -1555,6 +1579,7 @@ impl Viewer {
             let action = match key {
                 Key::o if ctrl => "open",
                 Key::c if ctrl => "copy",
+                Key::e if ctrl => "export",
                 Key::q | Key::w if ctrl => {
                     v.window.close();
                     return glib::Propagation::Stop;

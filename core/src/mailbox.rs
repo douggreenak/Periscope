@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::bytes::Bytes;
 use crate::reports::date;
-use crate::text::MAX_TEXT;
+use crate::text::max_text;
 
 /// How the letters are swapped in most of these files.
 #[rustfmt::skip]
@@ -267,7 +267,7 @@ impl Mailbox {
         let mut met = 0;
         while let Some((id, path)) = todo.pop() {
             met += 1;
-            if met > nodes.len() || out.len() > MAX_TEXT {
+            if met > nodes.len() || out.len() > max_text() {
                 break;
             }
             let name = nodes
@@ -288,7 +288,7 @@ impl Mailbox {
             }
             let _ = writeln!(out, "\n──── {path} ({}) ────", list.len());
             for m in list {
-                if out.len() > MAX_TEXT {
+                if out.len() > max_text() {
                     out.push_str("\n… and more\n");
                     break;
                 }

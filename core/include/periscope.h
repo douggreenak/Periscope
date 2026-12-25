@@ -78,6 +78,19 @@ char *ps_update_download(const char *update, const char *folder,
                          int32_t (*progress)(void *context, uint64_t done, uint64_t total),
                          void *context, int32_t *status);
 
+/* Exporting. The formats a file can be saved in, as lines of
+   "id<TAB>name<TAB>bytes to download first"; empty if none. Blocks a little. */
+char *ps_export_targets(const char *path);
+/* Saves `path` in `folder` as the format `id`, without replacing anything.
+   status: 0 = returns the new file's path (a folder if there are several files),
+   2 = why not. progress is out of 1000 and returns 0 to stop. Blocks. */
+char *ps_export(const PsLoader *loader, const char *path, const char *id, const char *folder,
+                int32_t (*progress)(void *context, uint64_t done, uint64_t total),
+                void *context, int32_t *status);
+/* How many are under way, and a way to stop them all before the app closes. */
+size_t ps_exporting(const PsLoader *loader);
+void ps_export_stop(const PsLoader *loader);
+
 uint32_t ps_image_width(const PsImage *image);
 uint32_t ps_image_height(const PsImage *image);
 size_t ps_image_frame_count(const PsImage *image);

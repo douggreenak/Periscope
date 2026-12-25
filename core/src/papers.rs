@@ -10,7 +10,7 @@ use std::path::Path;
 use quick_xml::events::Event;
 
 use crate::bytes::Bytes;
-use crate::text::{entry, MAX_TEXT};
+use crate::text::{entry, max_text};
 
 pub(crate) const EXTENSIONS: &[&str] = &[
     "fb2", "xps", "oxps", "idml", "vsdx", "vsdm", "mobi", "azw", "azw3", "prc", "wpd", "wp", "wp5",
@@ -48,8 +48,8 @@ pub(crate) fn read(path: &Path, format: &str) -> Option<String> {
         _ => return None,
     };
     let mut out = out;
-    if out.len() > MAX_TEXT {
-        let mut end = MAX_TEXT;
+    if out.len() > max_text() {
+        let mut end = max_text();
         while !out.is_char_boundary(end) {
             end -= 1;
         }
@@ -113,7 +113,7 @@ fn zipped(path: &Path, part: &str, attribute: Option<&[u8]>) -> Option<String> {
             }
         }
         out.push('\n');
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             break;
         }
     }
@@ -187,7 +187,7 @@ fn kindle(d: &[u8]) -> Option<String> {
                 codes.as_ref()?.unpack(r, &mut raw, 0, &mut left)?;
             }
         }
-        if raw.len() > 8 * MAX_TEXT {
+        if raw.len() > 8 * max_text() {
             break;
         }
     }
@@ -348,7 +348,7 @@ fn perfect(d: &[u8]) -> Option<String> {
             _ => {}
         }
         at += 1;
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             break;
         }
     }
@@ -366,7 +366,7 @@ fn found(d: &[u8], out: &mut String) {
         if run.len() >= 12
             && letters * 3 > run.len() * 2
             && run.contains(' ')
-            && out.len() < MAX_TEXT
+            && out.len() < max_text()
         {
             out.push_str(run.replace('\r', "\n").trim());
             out.push('\n');

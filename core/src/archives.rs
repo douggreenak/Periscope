@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::text::{listing, tar, MAX_ENTRIES, MAX_TEXT};
+use crate::text::{listing, max_text, tar, MAX_ENTRIES};
 
 type Row = (String, Option<u64>);
 
@@ -29,7 +29,7 @@ pub(crate) fn list(path: &Path, format: &str) -> Option<io::Result<String>> {
 }
 
 /// Undoes whichever compression the first bytes show.
-fn unpack<'a>(mut reader: impl Read + 'a) -> io::Result<Box<dyn Read + 'a>> {
+pub(crate) fn unpack<'a>(mut reader: impl Read + 'a) -> io::Result<Box<dyn Read + 'a>> {
     let mut head = [0; 6];
     let mut got = 0;
     while got < head.len() {
@@ -57,12 +57,12 @@ fn unpack<'a>(mut reader: impl Read + 'a) -> io::Result<Box<dyn Read + 'a>> {
 fn compressed(path: &Path) -> io::Result<String> {
     let mut start = Vec::new();
     unpack(BufReader::new(File::open(path)?))?
-        .take(MAX_TEXT as u64)
+        .take(max_text() as u64)
         .read_to_end(&mut start)?;
     if start.get(257..262) == Some(b"ustar") {
         return tar(unpack(BufReader::new(File::open(path)?))?);
     }
-    let cut = start.len() == MAX_TEXT;
+    let cut = start.len() == max_text();
     Ok(crate::text::show(&start, cut))
 }
 

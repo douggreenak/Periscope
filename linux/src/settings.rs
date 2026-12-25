@@ -21,6 +21,11 @@ pub struct Settings {
     pub media_only: bool,
     /// Seconds since 1970.
     pub checked: i64,
+    /// The format last exported to, and the folder last chosen for it.
+    pub export_format: String,
+    pub export_folder: PathBuf,
+    /// Whether that folder was used, rather than the one being viewed.
+    pub export_elsewhere: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +41,9 @@ impl Default for Settings {
             auto_update: true,
             media_only: false,
             checked: 0,
+            export_format: String::new(),
+            export_folder: PathBuf::new(),
+            export_elsewhere: false,
         }
     }
 }
@@ -83,6 +91,10 @@ impl Settings {
         settings.auto_update = flag("auto-update", true);
         settings.media_only = flag("media-only", false);
         settings.checked = keys.int64(GROUP, "update-checked").unwrap_or(0);
+        let text = |key| keys.string(GROUP, key).unwrap_or_default().to_string();
+        settings.export_format = text("export-format");
+        settings.export_folder = text("export-folder").into();
+        settings.export_elsewhere = flag("export-elsewhere", false);
         if let Ok(sort) = keys.string(GROUP, "sort") {
             settings.sort = sort_from_name(&sort);
         }
@@ -102,6 +114,11 @@ impl Settings {
         keys.set_boolean(GROUP, "media-only", self.media_only);
         keys.set_int64(GROUP, "update-checked", self.checked);
         keys.set_string(GROUP, "sort", sort_name(self.sort));
+        keys.set_string(GROUP, "export-format", &self.export_format);
+        // Not every folder's name is text; one that is not is not remembered.
+        let folder = self.export_folder.to_str().unwrap_or_default();
+        keys.set_string(GROUP, "export-folder", folder);
+        keys.set_boolean(GROUP, "export-elsewhere", self.export_elsewhere);
         let path = file();
         if let Some(folder) = path.parent() {
             let _ = std::fs::create_dir_all(folder);

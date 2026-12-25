@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::io::Read;
 
 use crate::bytes::Bytes;
-use crate::text::MAX_TEXT;
+use crate::text::max_text;
 
 const MAX_WORDS: usize = 5000;
 
@@ -466,7 +466,7 @@ pub(crate) fn firmware(d: &[u8]) -> Option<String> {
     let mut last = None;
     let rows: std::collections::BTreeSet<u64> = memory.keys().map(|a| a / 16 * 16).collect();
     for row in rows {
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             out.push_str("… and more\n");
             break;
         }

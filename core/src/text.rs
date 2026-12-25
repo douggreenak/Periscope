@@ -11,7 +11,50 @@ use quick_xml::events::Event;
 use crate::folder::natural_cmp;
 
 /// Text views slow to a crawl beyond this.
-pub(crate) const MAX_TEXT: usize = 1024 * 1024;
+const SHOWN: usize = 1024 * 1024;
+/// For exporting, which wants all of it.
+const WHOLE: usize = 256 * 1024 * 1024;
+
+thread_local! {
+    static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(SHOWN) };
+}
+
+/// The most text to read, on this thread, for what it is wanted for now.
+pub(crate) fn max_text() -> usize {
+    LIMIT.get()
+}
+
+/// All the words of a document, or why not.
+pub(crate) fn whole(path: &Path) -> Result<String, String> {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIMIT.set(SHOWN);
+        }
+    }
+    let restore = Restore;
+    LIMIT.set(WHOLE);
+    let text = read(path).map_err(|e| format!("could not read the file: {e}"))?;
+    drop(restore);
+    let end = text.trim_end();
+    if end.ends_with("… cut off here.") || end.ends_with(" shown.") && end.contains("\n\n… the ")
+    {
+        return Err("the file is too large to convert".to_string());
+    }
+    Ok(text)
+}
+
+/// `data` as text, if that is what it is.
+pub(crate) fn plain(data: &[u8]) -> Option<String> {
+    decode(data, false)
+}
+
+/// Whether a file is text through and through, going by its start.
+pub(crate) fn is_plain(path: &Path) -> bool {
+    let mut data = Vec::new();
+    let start = File::open(path).and_then(|f| f.take(64 * 1024).read_to_end(&mut data));
+    start.is_ok() && decode(&data, data.len() == 64 * 1024).is_some()
+}
 const MAX_HEX: usize = 32 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 5000;
 /// Most of an office document's XML is markup, so more of it is read.
@@ -52,9 +95,10 @@ fn read(path: &Path) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Ok("Not an ordinary file.".to_string());
     }
+    let shown = max_text() == SHOWN;
     let mut data = Vec::new();
-    (&file).take(MAX_TEXT as u64).read_to_end(&mut data)?;
-    if data.starts_with(b"PK\x03\x04") {
+    (&file).take(max_text() as u64).read_to_end(&mut data)?;
+    if shown && data.starts_with(b"PK\x03\x04") {
         if let Ok(listing) = zip_listing(path) {
             return Ok(listing);
         }
@@ -66,13 +110,15 @@ fn read(path: &Path) -> io::Result<String> {
                 let _ = write!(
                     text,
                     "\n\n… the first {} of {} shown.",
-                    bytes(MAX_TEXT as u64),
+                    bytes(max_text() as u64),
                     bytes(size)
                 );
             }
             text
         }
-        None => hex(&data, size),
+        None if shown => hex(&data, size),
+        // Bytes are something to look at, but not the words of a document.
+        None => return Err(io::Error::other("no words were found in it")),
     })
 }
 
@@ -294,12 +340,12 @@ fn office(path: &Path, ext: &str) -> io::Result<String> {
         }
         words(&xml, &shared, &mut out);
         out.push('\n');
-        if out.len() > MAX_TEXT {
+        if out.len() > max_text() {
             break;
         }
     }
-    if out.len() > MAX_TEXT {
-        let mut end = MAX_TEXT;
+    if out.len() > max_text() {
+        let mut end = max_text();
         while !out.is_char_boundary(end) {
             end -= 1;
         }
@@ -361,7 +407,7 @@ fn words(xml: &[u8], shared: &[String], out: &mut String) {
     // Excel: whether the current cell holds a number into the string table.
     let mut indexed = false;
     let mut value = String::new();
-    while out.len() <= MAX_TEXT {
+    while out.len() <= max_text() {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(e)) if e.local_name().as_ref() == b"c" => {
                 indexed = e

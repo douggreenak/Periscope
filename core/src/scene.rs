@@ -226,7 +226,7 @@ fn is_page(name: &str) -> bool {
         )
 }
 
-fn rar(path: &Path) -> Option<rar_reader::Archive<std::io::BufReader<std::fs::File>>> {
+pub(crate) fn rar(path: &Path) -> Option<rar_reader::Archive<std::io::BufReader<std::fs::File>>> {
     let mut limits = rar_reader::Limits::default();
     limits.max_entry_size = MAX_PDF;
     rar_reader::Archive::open_path(path, limits).ok()
@@ -394,7 +394,7 @@ pub(crate) fn metafile(data: &[u8], path: &Path) -> Result<Image, Error> {
 }
 
 /// The ordinary font inside a web font, whose tables are compressed one by one.
-fn unwrap_woff(data: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn unwrap_woff(data: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
 
     let long = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));

@@ -181,16 +181,23 @@ pub fn download(
         }
     }
     let part = folder.join(format!("{name}.part"));
-    let mut reply = agent().get(&update.url).call().map_err(explain)?;
-    let reader = reply.body_mut().with_config().limit(MAX_BYTES).reader();
-    let file = File::create(&part).map_err(failed)?;
-    let result = receive(reader, file, update, progress);
-    if let Err(e) = result {
-        let _ = fs::remove_file(&part);
-        return Err(e);
-    }
+    fetch(update, &part, progress)?;
     fs::rename(&part, &done).map_err(failed)?;
     Ok(done)
+}
+
+/// Downloads to exactly `file`, and removes it again unless its checksum matches.
+pub(crate) fn fetch(
+    update: &Update,
+    file: &Path,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<(), String> {
+    let mut reply = agent().get(&update.url).call().map_err(explain)?;
+    let reader = reply.body_mut().with_config().limit(MAX_BYTES).reader();
+    let to = File::create(file).map_err(|e| format!("could not save the download: {e}"))?;
+    receive(reader, to, update, progress).inspect_err(|_| {
+        let _ = fs::remove_file(file);
+    })
 }
 
 fn receive(

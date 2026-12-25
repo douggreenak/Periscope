@@ -104,6 +104,11 @@ impl Mesh {
         })
     }
 
+    /// Triangles and lines, Y up unless it is flat.
+    pub(crate) fn into_parts(self) -> (Vec<Triangle>, Vec<[Point; 2]>) {
+        (self.triangles, self.lines)
+    }
+
     /// `yaw` and `pitch` are in radians; `zoom` 1 fits the whole model. The
     /// background is transparent.
     pub(crate) fn render(&self, yaw: f32, pitch: f32, zoom: f32, width: u32, height: u32) -> Image {
