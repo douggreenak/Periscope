@@ -58,8 +58,11 @@ impl Key {
 
 #[derive(Default)]
 struct State {
-    /// Finished pictures, least recently used first.
-    cache: Vec<(Key, Arc<Image>)>,
+    /// Finished pictures, least recently used first, each with its copy for
+    /// the screen if one was made.
+    cache: Vec<(Key, Arc<Image>, Option<Arc<Image>>)>,
+    /// The longest side of the screen in its own pixels; 0 if not said.
+    screen: u32,
     /// Keys being decoded right now.
     busy: HashMap<Key, ()>,
     queue: VecDeque<PathBuf>,
@@ -134,6 +137,33 @@ impl Loader {
     /// As `quick_ready`, but makes the picture if need be. Blocks.
     pub fn quick(&self, path: &Path) -> Result<(Arc<Image>, bool), Error> {
         self.shared.quick(path)
+    }
+
+    /// Says how long the screen's longest side is, in its own pixels. Much
+    /// larger pictures then get a copy that size made as they are decoded, which
+    /// is far quicker to draw than the whole of them.
+    pub fn set_screen(&self, long: u32) {
+        self.shared.state.lock().unwrap().screen = long;
+    }
+
+    /// The copy for the screen of a picture that is kept in full, if it is large
+    /// enough to have one. Takes a moment should it still need making.
+    pub fn screen_copy(&self, path: &Path) -> Option<Arc<Image>> {
+        let key = Key::new(path);
+        let (image, screen) = {
+            let state = self.shared.state.lock().unwrap();
+            let (_, image, copy) = state.cache.iter().find(|(k, ..)| *k == key)?;
+            if copy.is_some() {
+                return copy.clone();
+            }
+            (image.clone(), state.screen)
+        };
+        let made = for_screen(&image, screen)?;
+        let mut state = self.shared.state.lock().unwrap();
+        if let Some((.., copy)) = state.cache.iter_mut().find(|(k, ..)| *k == key) {
+            *copy = Some(made.clone());
+        }
+        Some(made)
     }
 
     /// Replaces the list of quick pictures to make, most urgent first.
@@ -261,7 +291,7 @@ impl Drop for Loader {
 
 impl State {
     fn ready(&self, key: &Key) -> Option<(Arc<Image>, bool)> {
-        if let Some((_, image)) = self.cache.iter().find(|(k, _)| k == key) {
+        if let Some((_, image, _)) = self.cache.iter().find(|(k, ..)| k == key) {
             return Some((image.clone(), true));
         }
         let (_, image, complete) = self.quick.iter().find(|(k, ..)| k == key)?;
@@ -269,12 +299,15 @@ impl State {
     }
 
     /// Adds a full picture, dropping the oldest beyond the budget.
-    fn keep(&mut self, key: Key, image: Arc<Image>) {
-        self.cache.retain(|(k, _)| k.path != key.path);
-        self.cache.push((key, image));
-        let mut total: usize = self.cache.iter().map(|(_, i)| i.bytes()).sum();
+    fn keep(&mut self, key: Key, image: Arc<Image>, copy: Option<Arc<Image>>) {
+        self.cache.retain(|(k, ..)| k.path != key.path);
+        self.cache.push((key, image, copy));
+        let size = |(_, image, copy): &(Key, Arc<Image>, Option<Arc<Image>>)| {
+            image.bytes() + copy.as_ref().map_or(0, |c| c.bytes())
+        };
+        let mut total: usize = self.cache.iter().map(size).sum();
         while total > cache_bytes() && self.cache.len() > 1 {
-            total -= self.cache.remove(0).1.bytes();
+            total -= size(&self.cache.remove(0));
         }
     }
 
@@ -286,6 +319,18 @@ impl State {
             total -= self.quick.remove(0).1.bytes();
         }
     }
+}
+
+/// A copy of a still picture to fit the screen, where the picture is so much
+/// larger that drawing all of it would be felt.
+fn for_screen(image: &Image, screen: u32) -> Option<Arc<Image>> {
+    let long = image.width.max(image.height);
+    if screen == 0 || image.frames.len() != 1 || long <= screen.saturating_add(screen / 4) {
+        return None;
+    }
+    crate::preview::shrink_first(image, screen)
+        .ok()
+        .map(Arc::new)
 }
 
 /// A small picture of a file, made anew. Of a video, one of its frames.
@@ -332,6 +377,11 @@ impl Shared {
         image
     }
 
+    fn copy_of(&self, image: &Image) -> Option<Arc<Image>> {
+        let screen = self.state.lock().unwrap().screen;
+        for_screen(image, screen)
+    }
+
     fn quick(&self, path: &Path) -> Result<(Arc<Image>, bool), Error> {
         let key = Key::new(path);
         let mut state = self.state.lock().unwrap();
@@ -365,10 +415,11 @@ impl Shared {
             Err(e) => return Err(e),
         };
         let image = Arc::new(image);
+        let copy = self.copy_of(&image).filter(|_| complete);
         let mut state = self.state.lock().unwrap();
         // A complete picture is the full one: no need to decode it again.
         if complete {
-            state.keep(key, image.clone());
+            state.keep(key, image.clone(), copy);
         } else {
             state.keep_quick(key, image.clone(), false);
         }
@@ -401,7 +452,7 @@ impl Shared {
         let key = Key::new(path);
         let mut state = self.state.lock().unwrap();
         loop {
-            if let Some(at) = state.cache.iter().position(|(k, _)| *k == key) {
+            if let Some(at) = state.cache.iter().position(|(k, ..)| *k == key) {
                 let entry = state.cache.remove(at);
                 let image = entry.1.clone();
                 state.cache.push(entry);
@@ -426,9 +477,8 @@ impl Shared {
             .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())))?;
         let image = Arc::new(self.ordered(image));
 
-        let mut state = self.state.lock().unwrap();
-        state.keep(key, image.clone());
-        drop(state);
+        let copy = self.copy_of(&image);
+        self.state.lock().unwrap().keep(key, image.clone(), copy);
         drop(busy);
         Ok(image)
     }

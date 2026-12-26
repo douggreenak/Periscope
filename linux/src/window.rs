@@ -158,6 +158,7 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(app: &adw::Application, loader: Arc<Loader>, started: Instant) -> Rc<Viewer> {
+        loader.set_screen(longest_screen_side());
         let title = adw::WindowTitle::new("Periscope", "");
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&title));
@@ -1754,6 +1755,10 @@ impl Viewer {
         self.shown.set(generation);
         self.done_waiting();
         self.canvas.show_picture(Some(texture(&picture, 0)));
+        let copy = self.current().and_then(|p| self.loader.screen_copy(&p));
+        if let Some(copy) = copy {
+            self.canvas.set_small(texture(&copy, 0));
+        }
         if !self.in_grid() {
             self.stack.set_visible_child_name("picture");
             self.update_title();
@@ -2344,6 +2349,22 @@ pub fn system_load(path: &Path, max: Option<i32>) -> Result<Image, String> {
             delay_ms: 0,
         }],
     })
+}
+
+/// The longest side of any screen, in its own pixels.
+fn longest_screen_side() -> u32 {
+    let Some(display) = gdk::Display::default() else {
+        return 0;
+    };
+    let monitors = display.monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        .map(|m| {
+            let size = m.geometry();
+            (size.width().max(size.height()) * m.scale_factor()).max(0) as u32
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Wraps a frame without copying it; the texture keeps the picture alive.

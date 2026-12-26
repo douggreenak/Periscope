@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
 use periscope_core::{
@@ -793,4 +794,26 @@ fn an_animation_is_previewed_from_its_first_frame_alone() {
     let (quick, complete) = periscope_core::quick_picture(&still).unwrap();
     assert!(complete);
     assert_eq!(quick.frames[0].delay_ms, 0);
+}
+
+#[test]
+fn a_large_picture_gets_a_copy_for_the_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let large = dir.path().join("large.png");
+    save_rgb(&large, 400, 200, ImageFormat::Png);
+    let small = dir.path().join("small.png");
+    save_rgb(&small, 110, 60, ImageFormat::Png);
+
+    let loader = Loader::new(PixelOrder::Rgba);
+    loader.load(&large).unwrap();
+    assert!(loader.screen_copy(&large).is_none(), "no screen said yet");
+    loader.set_screen(100);
+    // One decoded before the screen was known gets its copy when asked.
+    let copy = loader.screen_copy(&large).unwrap();
+    assert_eq!((copy.width, copy.height), (100, 50));
+    assert!(Arc::ptr_eq(&copy, &loader.screen_copy(&large).unwrap()));
+    assert_eq!(loader.load(&large).unwrap().width, 400);
+    // One hardly larger than the screen is drawn as it is.
+    loader.load(&small).unwrap();
+    assert!(loader.screen_copy(&small).is_none());
 }

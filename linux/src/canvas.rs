@@ -22,6 +22,9 @@ mod imp {
     #[derive(Default)]
     pub struct Canvas {
         pub texture: RefCell<Option<gdk::Texture>>,
+        /// The same picture no larger than the screen, drawn in its place while
+        /// that is as sharp: the whole of a photo takes long to draw.
+        pub small: RefCell<Option<gdk::Texture>>,
         /// Screen pixels per picture pixel; `None` fits the window.
         pub zoom: Cell<Option<f64>>,
         /// Offset of the picture's centre from the window's, in widget units.
@@ -80,8 +83,14 @@ mod imp {
                 (obj.height() as f64 / 2.0 + dy) as f32,
             ));
             snapshot.rotate(90.0 * self.quarter_turns.get() as f32);
+            let needed = w * obj.scale_factor() as f32;
+            let small = self.small.borrow();
+            let drawn = small
+                .as_ref()
+                .filter(|s| needed <= s.width() as f32 * 1.05)
+                .unwrap_or(&texture);
             snapshot.append_scaled_texture(
-                &texture,
+                drawn,
                 filter,
                 &graphene::Rect::new(-w / 2.0, -h / 2.0, w, h),
             );
@@ -114,6 +123,7 @@ impl Canvas {
         imp.orbit.take();
         imp.preview.set(false);
         imp.texture.replace(texture);
+        imp.small.take();
         imp.zoom.set(None);
         imp.pan.set((0.0, 0.0));
         imp.quarter_turns.set(0);
@@ -124,6 +134,11 @@ impl Canvas {
     pub fn show_preview(&self, texture: gdk::Texture) {
         self.show_picture(Some(texture));
         self.imp().preview.set(true);
+    }
+
+    /// Gives a screen-sized copy of the picture now shown.
+    pub fn set_small(&self, texture: gdk::Texture) {
+        self.imp().small.replace(Some(texture));
     }
 
     pub fn set_orbit(&self, turn: impl Fn(Turn) + 'static) {
@@ -160,6 +175,7 @@ impl Canvas {
     /// Replaces the pixels, keeping the view: used for animation frames.
     pub fn set_frame(&self, texture: gdk::Texture) {
         self.imp().texture.replace(Some(texture));
+        self.imp().small.take();
         self.queue_draw();
     }
 
