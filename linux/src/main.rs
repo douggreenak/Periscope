@@ -18,12 +18,26 @@ mod window;
 
 pub const APP_ID: &str = "io.github.douggreenak.Periscope";
 
+/// GTK keeps some files open for every video or sound it has played. At the
+/// usual limit of 1,024, a few hundred of them would end the app.
+fn raise_file_limit() {
+    // SAFETY: both calls only read and write the struct given to them.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 fn main() -> glib::ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {
         println!("Periscope {}", update::VERSION);
         return glib::ExitCode::SUCCESS;
     }
     let started = Instant::now();
+    raise_file_limit();
     // Start decoding the requested file while the window is still being built.
     let loader = Arc::new(Loader::new(PixelOrder::Rgba));
     // GTK's takes seconds and half a gigabyte for one large HEIC or AVIF.
