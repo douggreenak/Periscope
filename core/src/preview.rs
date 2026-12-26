@@ -7,7 +7,9 @@ use std::path::Path;
 use image::metadata::Orientation;
 use image::{ImageFormat, ImageReader};
 
-use crate::decode::{decode, finish, jpeg_reduced, read_capped, still, told, Error, Frame, Image};
+use crate::decode::{
+    decode_for, finish, jpeg_reduced, read_capped, still, told, Error, Frame, Image, Want,
+};
 use crate::develop::develop;
 use crate::folder::{extension, kind_of, MediaKind};
 use crate::pixels;
@@ -259,7 +261,18 @@ pub fn quick(path: &Path) -> Result<(Image, bool), Error> {
             return Ok((shrink_to_quick(picture)?, false));
         }
     }
-    let picture = decode(path)?;
+    // Two frames tell an animation from a still, without reading all of it.
+    let want = Want {
+        frames: 2,
+        long: QUICK_MAX,
+    };
+    let mut picture = decode_for(path, want)?;
+    if picture.frames.len() > 1 {
+        // The first frame keeps its delay, which says it is shown at its real
+        // size, unless it has to be shrunk.
+        picture.frames.truncate(1);
+        return Ok((shrink_to_quick(picture)?, false));
+    }
     if picture.width.max(picture.height) <= QUICK_MAX {
         Ok((picture, true))
     } else {
@@ -357,8 +370,13 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
             return shrink(picture, max);
         }
     }
+    // One frame will do, and a drawing made at twice the size shrinks smoothly.
+    let want = Want {
+        frames: 1,
+        long: max.saturating_mul(2).min(QUICK_MAX),
+    };
     // Decoder bugs must show as a broken thumbnail, not take the app down.
-    let picture = std::panic::catch_unwind(|| decode(path))
+    let picture = std::panic::catch_unwind(|| decode_for(path, want))
         .unwrap_or_else(|_| Err(told("the decoder crashed")))?;
     shrink(picture, max)
 }

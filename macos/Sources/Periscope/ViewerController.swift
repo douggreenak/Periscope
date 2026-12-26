@@ -551,7 +551,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         shown = generation
         if !grid.isHidden { return }
         showOnly(pictureView)
-        pictureView.show(picture.frames[0].image, preview: true)
+        // The first frame of an animation is at its real size already.
+        pictureView.show(picture.frames[0].image, preview: picture.frames[0].delay == 0)
         noteTiming("preview")
     }
 

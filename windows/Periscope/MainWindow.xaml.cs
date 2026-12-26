@@ -1030,7 +1030,8 @@ public sealed partial class MainWindow : Window
             return;
         }
         shown = wanted;
-        isPreview = true;
+        // The first frame of an animation is at its real size already.
+        isPreview = quick.Frames[0].DelayMs == 0;
         picture = quick;
         frame = 0;
         turns = 0;

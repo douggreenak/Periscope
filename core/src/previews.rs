@@ -104,7 +104,7 @@ pub(crate) fn find(path: &Path, format: &str) -> Option<Vec<u8>> {
 pub(crate) fn draw(path: &Path, format: &str) -> Result<Image, Error> {
     let data = find(path, format).ok_or_else(|| told("this file holds no preview"))?;
     if crate::metafile::svg(&data).is_some() {
-        return crate::scene::metafile(&data, path);
+        return crate::scene::metafile(&data, path, crate::scene::LONG);
     }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(512 * 1024 * 1024);

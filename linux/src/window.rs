@@ -1373,7 +1373,12 @@ impl Viewer {
         }
         self.shown.set(generation);
         self.done_waiting();
-        self.canvas.show_preview(texture(&picture, 0));
+        // The first frame of an animation is at its real size already.
+        if picture.frames[0].delay_ms > 0 {
+            self.canvas.show_picture(Some(texture(&picture, 0)));
+        } else {
+            self.canvas.show_preview(texture(&picture, 0));
+        }
         if !self.in_grid() {
             self.stack.set_visible_child_name("picture");
         }

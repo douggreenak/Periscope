@@ -16,7 +16,7 @@ const PITCH: f32 = 0.5;
 const MAX_FONT: u64 = 64 * 1024 * 1024;
 const MAX_PDF: u64 = 512 * 1024 * 1024;
 /// The long side of a drawn page or model.
-const LONG: u32 = 2048;
+pub(crate) const LONG: u32 = 2048;
 
 /// A model or document held open, to draw again as the view changes.
 pub enum Scene {
@@ -338,13 +338,13 @@ fn page(pdf: &hayro::hayro_syntax::Pdf, index: usize, long: u32) -> Result<Image
 }
 
 /// The picture for a file the core draws itself, or `None` if it is not one.
-pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
+pub(crate) fn draw(path: &Path, long: u32) -> Option<Result<Image, Error>> {
     let format = format::of(path);
     Some(match format.as_str() {
         "ttf" | "otf" | "ttc" | "woff" | "woff2" | "eot" => font(path),
         "pfb" | "pfa" => read_capped(path, MAX_FONT).and_then(|d| {
             let svg = crate::fonts::type1(&d).ok_or_else(|| told("not a font this can read"))?;
-            crate::decode::svg_from(svg.as_bytes(), path)
+            crate::decode::svg_from(svg.as_bytes(), path, long)
         }),
         "bdf" | "fon" | "fnt" => read_capped(path, MAX_FONT).and_then(|d| {
             let sample = if format::of(path) == "bdf" {
@@ -362,13 +362,13 @@ pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
                 _ => crate::pict::pict(&d),
             };
             let svg = svg.ok_or_else(|| told("there is nothing in it that can be drawn"))?;
-            crate::decode::svg_from(svg.as_bytes(), path)
+            crate::decode::svg_from(svg.as_bytes(), path, long)
         }),
         "wmf" | "emf" | "wmz" | "emz" => {
-            read_capped(path, MAX_FONT).and_then(|d| metafile(&d, path))
+            read_capped(path, MAX_FONT).and_then(|d| metafile(&d, path, long))
         }
         f if matches!(f, "pdf" | "cbz" | "cbr" | "cbt" | "cb7" | "djvu" | "djv") || is_model(f) => {
-            Scene::open(path).and_then(|s| s.page(0, LONG))
+            Scene::open(path).and_then(|s| s.page(0, long))
         }
         f if previews::EXTENSIONS.contains(&f) => previews::draw(path, f),
         _ => return None,
@@ -376,7 +376,7 @@ pub(crate) fn draw(path: &Path) -> Option<Result<Image, Error>> {
 }
 
 /// Metafiles, which come gzipped too.
-pub(crate) fn metafile(data: &[u8], path: &Path) -> Result<Image, Error> {
+pub(crate) fn metafile(data: &[u8], path: &Path, long: u32) -> Result<Image, Error> {
     use std::io::Read;
 
     let mut unpacked = Vec::new();
@@ -387,7 +387,7 @@ pub(crate) fn metafile(data: &[u8], path: &Path) -> Result<Image, Error> {
     }
     let data = if unpacked.is_empty() { data } else { &unpacked };
     let svg = crate::metafile::svg(data).ok_or_else(|| told("not a metafile this can read"))?;
-    crate::decode::svg_from(svg.as_bytes(), path)
+    crate::decode::svg_from(svg.as_bytes(), path, long)
 }
 
 /// The ordinary font inside a web font, whose tables are compressed one by one.

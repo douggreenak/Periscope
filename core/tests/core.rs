@@ -766,3 +766,31 @@ fn decode_tiny() -> periscope_core::Image {
     solid(1, 1, [0, 0, 0, 255]).save(&path).unwrap();
     decode(&path).unwrap()
 }
+
+#[test]
+fn an_animation_is_previewed_from_its_first_frame_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moving.gif");
+    let delay = || Delay::from_numer_denom_ms(50, 1);
+    let frame = |c| Frame::from_parts(solid(40, 30, c), 0, 0, delay());
+    let mut gif = image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap());
+    gif.encode_frames([frame([255, 0, 0, 255]), frame([0, 0, 255, 255])])
+        .unwrap();
+    drop(gif);
+
+    let (quick, complete) = periscope_core::quick_picture(&path).unwrap();
+    assert!(!complete, "the rest is still to come");
+    assert_eq!((quick.width, quick.height, quick.frames.len()), (40, 30, 1));
+    // A delay marks a frame at its real size, not to be stretched like a preview.
+    assert_eq!(quick.frames[0].delay_ms, 50);
+    assert_eq!(&quick.frames[0].pixels[..4], [255, 0, 0, 255]);
+    assert_eq!(periscope_core::decode(&path).unwrap().frames.len(), 2);
+    assert_eq!(periscope_core::thumbnail(&path, 20).unwrap().width, 20);
+
+    // A GIF that does not move is all there at once.
+    let still = dir.path().join("still.gif");
+    solid(40, 30, [0, 255, 0, 255]).save(&still).unwrap();
+    let (quick, complete) = periscope_core::quick_picture(&still).unwrap();
+    assert!(complete);
+    assert_eq!(quick.frames[0].delay_ms, 0);
+}

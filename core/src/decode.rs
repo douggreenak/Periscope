@@ -91,10 +91,32 @@ impl Image {
 
 /// Decodes a picture, upright and ready to draw, in RGBA order.
 pub fn decode(path: &Path) -> Result<Image, Error> {
-    let picture = decode_any(path).or_else(|e| match e {
+    decode_for(path, Want::ALL)
+}
+
+/// How much of a file is going to be looked at, so that no more is made.
+#[derive(Clone, Copy)]
+pub(crate) struct Want {
+    /// The most frames of an animation.
+    pub frames: usize,
+    /// The long side to draw drawings and pages at; pictures made of pixels
+    /// come at their own size.
+    pub long: u32,
+}
+
+impl Want {
+    const ALL: Want = Want {
+        frames: usize::MAX,
+        long: crate::scene::LONG,
+    };
+}
+
+/// As `decode`, stopping at what is wanted.
+pub(crate) fn decode_for(path: &Path, want: Want) -> Result<Image, Error> {
+    let picture = decode_any(path, want).or_else(|e| match e {
         // The name may be wrong about what the file is. In a RAW file this would
         // find only its thumbnail.
-        Error::Unsupported if !is_raw(path) => common(path),
+        Error::Unsupported if !is_raw(path) => common(path, want),
         e => Err(e),
     })?;
     // Some damaged files parse cleanly into nothing at all.
@@ -104,13 +126,13 @@ pub fn decode(path: &Path) -> Result<Image, Error> {
     Ok(picture)
 }
 
-fn decode_any(path: &Path) -> Result<Image, Error> {
-    if let Some(drawn) = crate::scene::draw(path) {
+fn decode_any(path: &Path, want: Want) -> Result<Image, Error> {
+    if let Some(drawn) = crate::scene::draw(path, want.long) {
         return drawn;
     }
     let ext = crate::format::of(path);
     if ext == "svg" || ext == "svgz" {
-        return svg(path);
+        return svg(path, want.long);
     }
     if is_raw(path) {
         return raw(path);
@@ -137,11 +159,11 @@ fn decode_any(path: &Path) -> Result<Image, Error> {
         "bpg" => return crate::bpg::read(path),
         _ => {}
     }
-    common(path)
+    common(path, want)
 }
 
 /// The formats told apart by how the file starts.
-fn common(path: &Path) -> Result<Image, Error> {
+fn common(path: &Path, want: Want) -> Result<Image, Error> {
     let reader = ImageReader::open(path)
         .and_then(|r| r.with_guessed_format())
         .map_err(failed)?;
@@ -157,7 +179,7 @@ fn common(path: &Path) -> Result<Image, Error> {
             return Ok(picture);
         }
     }
-    if let Some(animation) = animation(path, format)? {
+    if let Some(animation) = animation(path, format, want.frames)? {
         return Ok(animation);
     }
 
@@ -563,7 +585,7 @@ fn cmyk_to_srgb(ink: &[u8], rgba: &mut [u8], icc: &[u8]) -> bool {
     true
 }
 
-fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
+fn animation(path: &Path, format: ImageFormat, most: usize) -> Result<Option<Image>, Error> {
     let open = || File::open(path).map(BufReader::new).map_err(failed);
     // Every frame is composed on a canvas of the full size, which a damaged
     // header can claim to be billions of pixels. Refuse before allocating.
@@ -608,7 +630,7 @@ fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
         frames: Vec::new(),
     };
     let mut total = 0;
-    for frame in frames {
+    for frame in frames.take(most) {
         let frame = match frame {
             Ok(frame) => frame,
             // Keep what was readable from a truncated file.
@@ -640,12 +662,13 @@ fn animation(path: &Path, format: ImageFormat) -> Result<Option<Image>, Error> {
     Ok(Some(out))
 }
 
-fn svg(path: &Path) -> Result<Image, Error> {
-    svg_from(&std::fs::read(path).map_err(failed)?, path)
+fn svg(path: &Path, long: u32) -> Result<Image, Error> {
+    svg_from(&std::fs::read(path).map_err(failed)?, path, long)
 }
 
-/// Draws `data`, whose links are to files beside `path`.
-pub(crate) fn svg_from(data: &[u8], path: &Path) -> Result<Image, Error> {
+/// Draws `data`, whose links are to files beside `path`, at `wanted` on its
+/// long side, or larger up to the drawing's own size for a full view.
+pub(crate) fn svg_from(data: &[u8], path: &Path, wanted: u32) -> Result<Image, Error> {
     use resvg::{tiny_skia, usvg};
 
     let options = usvg::Options {
@@ -663,7 +686,11 @@ pub(crate) fn svg_from(data: &[u8], path: &Path) -> Result<Image, Error> {
     let size = tree.size();
     let long = size.width().max(size.height());
     // Small icons are drawn large enough to stay sharp on screen.
-    let scale = long.clamp(2048.0, 8192.0) / long;
+    let scale = if wanted < crate::scene::LONG {
+        wanted as f32 / long
+    } else {
+        long.clamp(2048.0, 8192.0) / long
+    };
     let width = (size.width() * scale).round().max(1.0) as u32;
     let height = (size.height() * scale).round().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| told("too large"))?;
