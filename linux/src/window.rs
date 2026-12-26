@@ -986,6 +986,13 @@ impl Viewer {
         }
     }
 
+    /// A bad moment to put a question in front of the user unasked.
+    pub(crate) fn busy_showing(&self) -> bool {
+        self.window.is_fullscreen()
+            || self.slideshow.borrow().is_some()
+            || self.window.visible_dialog().is_some()
+    }
+
     pub(crate) fn loader(&self) -> Arc<Loader> {
         self.loader.clone()
     }

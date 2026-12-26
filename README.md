@@ -200,6 +200,8 @@ direction you are going, and the full picture loads when you stop.
 Once a day Periscope asks GitHub whether there is a newer release. If there is,
 it offers it: choose **Update** and it downloads the package, checks it against
 the release's checksums, installs it and reopens on the same file.
+It looks when it starts and, if left open, again each day; it does not interrupt a
+slideshow or full screen to ask.
 
 "Check for Updates" in the menu looks at once, and "Check Automatically" turns
 the daily check off. The check sends nothing about you or your files, though

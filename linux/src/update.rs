@@ -20,6 +20,8 @@ pub const VERSION: &str = match option_env!("PERISCOPE_VERSION") {
 
 /// Automatic checks are at least this far apart.
 const BETWEEN_CHECKS: i64 = 20 * 60 * 60;
+/// Seconds between looks at whether one is due.
+const LOOK_AGAIN: u32 = 60 * 60;
 
 /// How this copy was installed, and so how to replace it.
 #[derive(Clone)]
@@ -100,20 +102,33 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The daily check, a moment after start so it cannot slow the first picture.
+/// The daily check, a moment after start so it cannot slow the first picture,
+/// and again each hour for a window that is left open.
 pub fn check_soon(viewer: &Rc<Viewer>) {
-    let viewer = Rc::downgrade(viewer);
+    let weak = Rc::downgrade(viewer);
     glib::timeout_add_local_once(Duration::from_secs(3), move || {
-        if let Some(v) = viewer.upgrade() {
-            let (on, checked) = {
-                let s = v.settings.borrow();
-                (s.auto_update, s.checked)
-            };
-            if on && now() - checked >= BETWEEN_CHECKS {
-                check(&v, false);
-            }
+        if let Some(v) = weak.upgrade() {
+            check_if_due(&v);
         }
     });
+    let weak = Rc::downgrade(viewer);
+    glib::timeout_add_seconds_local(LOOK_AGAIN, move || match weak.upgrade() {
+        Some(v) => {
+            check_if_due(&v);
+            glib::ControlFlow::Continue
+        }
+        None => glib::ControlFlow::Break,
+    });
+}
+
+fn check_if_due(viewer: &Rc<Viewer>) {
+    let (on, checked) = {
+        let s = viewer.settings.borrow();
+        (s.auto_update, s.checked)
+    };
+    if on && now() - checked >= BETWEEN_CHECKS && !viewer.busy_showing() {
+        check(viewer, false);
+    }
 }
 
 /// Looks for a newer release. `asked` is true when the user chose to, and so

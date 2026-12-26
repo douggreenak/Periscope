@@ -27,10 +27,27 @@ public sealed partial class MainWindow
         UpdateButton.Click += (_, _) => CheckForUpdates(asked: true);
     }
 
-    /// <summary>The daily check, a moment after start so it cannot slow the first picture.</summary>
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? lookAgain;
+
+    /// <summary>
+    /// The daily check, a moment after start so it cannot slow the first picture,
+    /// and again each hour for a window that is left open.
+    /// </summary>
     private async void CheckForUpdatesSoon()
     {
+        if (lookAgain != null) return;
+        lookAgain = DispatcherQueue.CreateTimer();
+        lookAgain.Interval = TimeSpan.FromHours(1);
+        lookAgain.Tick += (_, _) => CheckIfDue();
+        lookAgain.Start();
         await Task.Delay(TimeSpan.FromSeconds(3));
+        CheckIfDue();
+    }
+
+    private void CheckIfDue()
+    {
+        // Never unasked over a slideshow, full screen or another question.
+        if (asking || slideshow.IsEnabled || IsFullScreen) return;
         if (settings.AutoUpdate && Now - settings.UpdateChecked >= BetweenChecks)
             CheckForUpdates(asked: false);
     }

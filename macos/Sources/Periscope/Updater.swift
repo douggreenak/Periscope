@@ -28,13 +28,37 @@ final class Updater: NSObject, NSMenuItemValidation {
     private(set) var restarting = false
 
     /// The daily check, a moment after start so it cannot slow the first picture.
+    /// The app may then stay running for days, so it looks again each hour and
+    /// whenever its window comes forward.
     func checkSoon() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
-            let last = UserDefaults.standard.double(forKey: Self.checkedKey)
-            if automatic && Date().timeIntervalSince1970 - last >= Self.betweenChecks {
-                check(asked: false)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in checkIfDue() }
+        Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in
+            self?.checkIfDue()
         }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: viewer.window, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.checkIfDue() }
+        }
+    }
+
+    private var tried = Date.distantPast
+
+    private func checkIfDue() {
+        // Never unasked over a slideshow, full screen, a Quick Look or another question,
+        // and not with no window to ask in.
+        guard automatic, let window = viewer.window, window.isVisible,
+            window.attachedSheet == nil, !window.styleMask.contains(.fullScreen),
+            viewer.slideshow == nil, !viewer.peeking
+        else { return }
+        let now = Date()
+        let last = UserDefaults.standard.double(forKey: Self.checkedKey)
+        // Without a network nothing is recorded; do not ask again at every click.
+        guard now.timeIntervalSince1970 - last >= Self.betweenChecks,
+            now.timeIntervalSince(tried) >= 10 * 60
+        else { return }
+        tried = now
+        check(asked: false)
     }
 
     @objc func checkForUpdates(_ sender: Any?) {

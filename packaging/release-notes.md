@@ -1,5 +1,10 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 1.0.2
+
+- **You are told about updates even if Periscope stays open.** It used to look only when it
+  started. It now looks again each day, without interrupting a slideshow or full screen.
+
 ## New in 1.0.1
 
 Speed and memory.
