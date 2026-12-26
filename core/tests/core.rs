@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
@@ -816,4 +817,58 @@ fn a_large_picture_gets_a_copy_for_the_screen() {
     // One hardly larger than the screen is drawn as it is.
     loader.load(&small).unwrap();
     assert!(loader.screen_copy(&small).is_none());
+}
+
+#[test]
+fn a_heavy_system_decoder_is_asked_once_and_little_at_a_time() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing the core reads, like a HEIC on Linux.
+    let files: Vec<_> = (0..8)
+        .map(|i| {
+            let path = dir.path().join(format!("{i}.heic"));
+            std::fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
+            path
+        })
+        .collect();
+
+    let loader = Loader::new(PixelOrder::Rgba);
+    loader.set_heavy_fallback(Box::new(|_, max| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        MOST.fetch_max(RUNNING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        let side = max.min(64);
+        Some(periscope_core::Image {
+            width: side,
+            height: side,
+            frames: vec![periscope_core::Frame {
+                pixels: vec![255; (side * side * 4) as usize],
+                delay_ms: 0,
+            }],
+        })
+    }));
+
+    // The screen asks for one picture three ways at once, as the app does.
+    std::thread::scope(|scope| {
+        scope.spawn(|| assert_eq!(loader.load(&files[0]).unwrap().width, 64));
+        scope.spawn(|| assert!(loader.quick(&files[0]).unwrap().1, "it is all there"));
+        scope.spawn(|| loader.system_thumbnail(&files[0], 16).unwrap());
+        scope.spawn(|| loader.system_thumbnail(&files[0], 16).unwrap());
+    });
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2, "one full, one thumbnail");
+    loader.load(&files[0]).unwrap();
+    loader.system_thumbnail(&files[0], 16).unwrap();
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2, "both were kept");
+
+    MOST.store(0, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        for file in &files[1..] {
+            let loader = &loader;
+            scope.spawn(move || loader.system_thumbnail(file, 16).unwrap());
+        }
+    });
+    assert!(MOST.load(Ordering::SeqCst) <= 2);
 }

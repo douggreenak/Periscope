@@ -2316,9 +2316,8 @@ fn load(loader: &Loader, path: &Path) -> Result<Arc<Image>, String> {
     match loader.load(path) {
         Ok(picture) => Ok(picture),
         Err(Error::Failed(why)) => Err(periscope_core::explain(path, Some(&why))),
-        Err(Error::Unsupported) => system_load(path, None)
-            .map(Arc::new)
-            .map_err(|_| periscope_core::explain(path, None)),
+        // The system's loaders have had their try too.
+        Err(Error::Unsupported) => Err(periscope_core::explain(path, None)),
     }
 }
 

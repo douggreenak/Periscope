@@ -133,6 +133,14 @@ embedded one about 1 ms (from 200), and listing a folder of 20,000 files 14 ms (
 A faster JPEG library would not close the gap: libjpeg-turbo takes 174 ms for the same file
 on this CPU, and 141 ms even at half size. Showing the camera's preview first is what helps.
 
+On Linux drawing without a graphics card, showing a cached 24 MP photo froze the window for
+180 to 370 ms; drawing a screen-sized copy until zoomed in brought that under 120 ms.
+Animations get their first frame up in about 10 to 30 ms (from 1.1 to 2.2 s).
+
+HEIC and AVIF go through GTK's loaders on Linux, which are slow and large: one 24 MP AVIF
+takes 2 s and over 500 MB. Limiting how many run at once and keeping what they make took
+opening that file from 2 GB to 1 GB at peak, and going back to it from 3 s to nothing.
+
 The cold-start target is not met on macOS or Windows.
 
 ## Milestones

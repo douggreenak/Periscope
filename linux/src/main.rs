@@ -26,7 +26,8 @@ fn main() -> glib::ExitCode {
     let started = Instant::now();
     // Start decoding the requested file while the window is still being built.
     let loader = Arc::new(Loader::new(PixelOrder::Rgba));
-    loader.set_fallback(Box::new(|path, max| {
+    // GTK's takes seconds and half a gigabyte for one large HEIC or AVIF.
+    loader.set_heavy_fallback(Box::new(|path, max| {
         // Asked for more than there is, GTK would enlarge the picture.
         let max = (max < periscope_core::FULL).then_some(max as i32);
         window::system_load(path, max).ok()

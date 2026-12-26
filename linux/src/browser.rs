@@ -328,7 +328,7 @@ fn worker(queue: &Queue, loader: &Loader) {
         };
         let made = loader
             .thumbnail(&path, SIZE)
-            .or_else(|_| system_thumbnail(&path));
+            .or_else(|_| system_thumbnail(loader, &path));
         let wanted = uri(&path);
         glib::idle_add_once(move || {
             // The widget may have been reused for another file meanwhile.
@@ -347,7 +347,10 @@ fn worker(queue: &Queue, loader: &Loader) {
 }
 
 /// For formats only the system reads.
-fn system_thumbnail(path: &Path) -> Result<Arc<periscope_core::Image>, periscope_core::Error> {
+fn system_thumbnail(
+    loader: &Loader,
+    path: &Path,
+) -> Result<Arc<periscope_core::Image>, periscope_core::Error> {
     if kind_of(path) == MediaKind::Video {
         // One the file manager has made, if any.
         let made = gio::File::for_path(path)
@@ -362,7 +365,5 @@ fn system_thumbnail(path: &Path) -> Result<Arc<periscope_core::Image>, periscope
             .ok_or(periscope_core::Error::Unsupported)?;
         return periscope_core::decode(Path::new(made.as_str())).map(Arc::new);
     }
-    crate::window::system_load(path, Some(SIZE as i32))
-        .map(Arc::new)
-        .map_err(periscope_core::Error::Failed)
+    loader.system_thumbnail(path, SIZE)
 }

@@ -78,6 +78,12 @@ struct State {
     quick_busy: HashSet<Key>,
     /// Quick pictures to make, most urgent first.
     ahead: VecDeque<PathBuf>,
+    /// Thumbnails the system's decoder is making.
+    small_busy: HashSet<(Key, u32)>,
+    /// Calls into the system's decoder now running.
+    system_running: usize,
+    /// Counts the calls into it for the screen; only the latest still waits.
+    system_urgent: u64,
 }
 
 struct Shared {
@@ -86,6 +92,9 @@ struct Shared {
     order: PixelOrder,
     store: Option<Store>,
     fallback: OnceLock<Fallback>,
+    /// Set if the system's decoder is slow and hungry; see
+    /// [`Loader::set_heavy_fallback`].
+    heavy: AtomicBool,
 }
 
 /// Decodes pictures, remembers recent ones and reads neighbours ahead of time.
@@ -104,6 +113,7 @@ impl Loader {
             order,
             store: Store::user(),
             fallback: OnceLock::new(),
+            heavy: AtomicBool::new(false),
         });
         for _ in 0..WORKERS {
             let shared = shared.clone();
@@ -126,6 +136,14 @@ impl Loader {
         let _ = self.shared.fallback.set(fallback);
     }
 
+    /// As `set_fallback`, for a decoder that takes seconds and hundreds of
+    /// megabytes for one photo. Few calls to it then run at once, and what it
+    /// makes is kept: full pictures from `load`, and `system_thumbnail`.
+    pub fn set_heavy_fallback(&self, fallback: Fallback) {
+        self.shared.heavy.store(true, Ordering::SeqCst);
+        self.set_fallback(fallback);
+    }
+
     /// A picture to show without any wait, if one is ready: the full one, or a
     /// screen-sized one. The flag says there is nothing more to load.
     pub fn quick_ready(&self, path: &Path) -> Option<(Arc<Image>, bool)> {
@@ -136,7 +154,7 @@ impl Loader {
 
     /// As `quick_ready`, but makes the picture if need be. Blocks.
     pub fn quick(&self, path: &Path) -> Result<(Arc<Image>, bool), Error> {
-        self.shared.quick(path)
+        self.shared.quick(path, false)
     }
 
     /// Says how long the screen's longest side is, in its own pixels. Much
@@ -186,7 +204,7 @@ impl Loader {
             self.shared.changed.notify_all();
             state.latest
         };
-        self.shared.load(path, Some(ticket))
+        self.shared.load(path, Some(ticket), true)
     }
 
     /// Saves a file in another format; see [`crate::export()`]. Pictures that the
@@ -266,11 +284,43 @@ impl Loader {
             None => Arc::new(self.shared.ordered(self.shared.small(&key.0, max)?)),
         };
         let mut state = self.shared.state.lock().unwrap();
-        state.thumbnails.push((key, image.clone()));
-        let mut total: usize = state.thumbnails.iter().map(|(_, i)| i.bytes()).sum();
-        while total > THUMBNAIL_BYTES && state.thumbnails.len() > 1 {
-            total -= state.thumbnails.remove(0).1.bytes();
+        state.keep_thumbnail(key, image.clone());
+        Ok(image)
+    }
+
+    /// A thumbnail by way of the system's decoder, for a file `thumbnail` could
+    /// not read. Kept like any other, and made once however many ask. Blocks.
+    pub fn system_thumbnail(&self, path: &Path, max: u32) -> Result<Arc<Image>, Error> {
+        let shared = &*self.shared;
+        let key = (Key::new(path), max);
+        let mut state = shared.state.lock().unwrap();
+        loop {
+            if let Some((_, image)) = state.thumbnails.iter().find(|(k, _)| *k == key) {
+                return Ok(image.clone());
+            }
+            if !state.small_busy.contains(&key) {
+                break;
+            }
+            state = shared.changed.wait(state).unwrap();
         }
+        state.small_busy.insert(key.clone());
+        drop(state);
+        let _busy = SmallBusy(shared, key.clone());
+
+        let (file, start) = (&key.0, Instant::now());
+        let image = shared.system(path, max, false)?;
+        // The store keeps the usual order; swapping twice gives it back.
+        if let Some(store) = shared
+            .store
+            .as_ref()
+            .filter(|_| start.elapsed() >= WORTH_KEEPING)
+        {
+            let usual = shared.ordered(image.clone());
+            store.write(path, file.modified, file.length, max, &usual);
+        }
+        let image = Arc::new(image);
+        let mut state = shared.state.lock().unwrap();
+        state.keep_thumbnail(key.clone(), image.clone());
         Ok(image)
     }
 
@@ -311,6 +361,14 @@ impl State {
         }
     }
 
+    fn keep_thumbnail(&mut self, key: (Key, u32), image: Arc<Image>) {
+        self.thumbnails.push((key, image));
+        let mut total: usize = self.thumbnails.iter().map(|(_, i)| i.bytes()).sum();
+        while total > THUMBNAIL_BYTES && self.thumbnails.len() > 1 {
+            total -= self.thumbnails.remove(0).1.bytes();
+        }
+    }
+
     fn keep_quick(&mut self, key: Key, image: Arc<Image>, complete: bool) {
         self.quick.retain(|(k, ..)| k.path != key.path);
         self.quick.push((key, image, complete));
@@ -342,6 +400,26 @@ fn thumbnail(path: &Path, max: u32) -> Result<Image, Error> {
     let picture = image::load_from_memory_with_format(&png, image::ImageFormat::Png);
     let picture = picture.map_err(|e| Error::Failed(e.to_string()))?;
     Ok(crate::decode::finish(picture, None))
+}
+
+/// Releases a system thumbnail's claim even if the decoder panics.
+struct SmallBusy<'a>(&'a Shared, (Key, u32));
+
+impl Drop for SmallBusy<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().small_busy.remove(&self.1);
+        self.0.changed.notify_all();
+    }
+}
+
+/// Gives back a place at the system's decoder.
+struct Place<'a>(&'a Shared);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().system_running -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 /// Releases a quick picture's claim even if a decoder panics.
@@ -382,7 +460,41 @@ impl Shared {
         for_screen(image, screen)
     }
 
-    fn quick(&self, path: &Path) -> Result<(Arc<Image>, bool), Error> {
+    /// Asks the system's decoder, waiting for a place if it is a heavy one.
+    /// The picture for the screen (`urgent`) has a place more than the rest, and
+    /// stops waiting once another has been asked for.
+    fn system(&self, path: &Path, max: u32, urgent: bool) -> Result<Image, Error> {
+        let fallback = self.fallback.get().ok_or(Error::Unsupported)?;
+        let _place = if self.heavy.load(Ordering::SeqCst) {
+            let usual = if crate::memory::total() >= 12_000 * MB {
+                2
+            } else {
+                1
+            };
+            let room = usual + usize::from(urgent);
+            let mut state = self.state.lock().unwrap();
+            state.system_urgent += u64::from(urgent);
+            let ticket = state.system_urgent;
+            self.changed.notify_all();
+            loop {
+                if urgent && state.system_urgent != ticket {
+                    return Err(Error::Failed("no longer wanted".into()));
+                }
+                if state.system_running < room {
+                    break;
+                }
+                state = self.changed.wait(state).unwrap();
+            }
+            state.system_running += 1;
+            Some(Place(self))
+        } else {
+            None
+        };
+        fallback(path, max).ok_or(Error::Unsupported)
+    }
+
+    /// `ahead` is set for pictures made before anyone asks to see them.
+    fn quick(&self, path: &Path, ahead: bool) -> Result<(Arc<Image>, bool), Error> {
         let key = Key::new(path);
         let mut state = self.state.lock().unwrap();
         loop {
@@ -407,10 +519,13 @@ impl Shared {
             .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())));
         let (image, complete) = match made {
             Ok((image, complete)) => (self.ordered(image), complete),
+            // A heavy decoder is as slow for a smaller picture, so the one
+            // for the screen is made in full, once.
+            Err(Error::Unsupported) if !ahead && self.heavy.load(Ordering::SeqCst) => {
+                return Ok((self.load(path, None, true)?, true));
+            }
             Err(Error::Unsupported) => {
-                let fallback = self.fallback.get().ok_or(Error::Unsupported)?;
-                let image = fallback(path, crate::preview::QUICK_MAX).ok_or(Error::Unsupported)?;
-                (image, false)
+                (self.system(path, crate::preview::QUICK_MAX, !ahead)?, false)
             }
             Err(e) => return Err(e),
         };
@@ -447,8 +562,8 @@ impl Shared {
         Ok(image)
     }
 
-    /// `ticket` is set for the screen and `None` for reading ahead.
-    fn load(&self, path: &Path, ticket: Option<u64>) -> Result<Arc<Image>, Error> {
+    /// `ticket` is set for `Loader::load`; `urgent` for anything on screen.
+    fn load(&self, path: &Path, ticket: Option<u64>, urgent: bool) -> Result<Arc<Image>, Error> {
         let key = Key::new(path);
         let mut state = self.state.lock().unwrap();
         loop {
@@ -473,9 +588,16 @@ impl Shared {
         let busy = Busy(self, key.clone(), ticket.is_some());
 
         // A decoder bug must show as a broken file, not take the app down.
-        let image = std::panic::catch_unwind(|| decode(path))
-            .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())))?;
-        let image = Arc::new(self.ordered(image));
+        let decoded = std::panic::catch_unwind(|| decode(path))
+            .unwrap_or_else(|_| Err(Error::Failed("the decoder crashed".into())));
+        let image = match decoded {
+            Ok(image) => self.ordered(image),
+            Err(Error::Unsupported) if self.heavy.load(Ordering::SeqCst) => {
+                self.system(path, FULL, urgent)?
+            }
+            Err(e) => return Err(e),
+        };
+        let image = Arc::new(image);
 
         let copy = self.copy_of(&image);
         self.state.lock().unwrap().keep(key, image.clone(), copy);
@@ -499,7 +621,7 @@ fn worker(shared: &Shared) {
             }
         };
         // Errors are reported when the picture is actually asked for.
-        let _ = shared.load(&path, None);
+        let _ = shared.load(&path, None, false);
     }
 }
 
@@ -518,7 +640,7 @@ fn reader(shared: &Shared) {
                 state = shared.changed.wait(state).unwrap();
             }
         };
-        let _ = shared.quick(&path);
+        let _ = shared.quick(&path, true);
     }
 }
 
