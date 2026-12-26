@@ -1,5 +1,20 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 1.0.1
+
+Speed and memory.
+
+- **Animations and SVG drawings appear far sooner.** The first frame of a large GIF, PNG or WebP
+  animation is up in a hundredth of a second or so, not after a second or two, and their
+  thumbnails too.
+- **Linux: large photos no longer freeze the window** for a moment as you stop on them. This
+  matters most without a graphics card.
+- **Linux: HEIC and AVIF use much less memory**, about half at the worst, and going back to one you
+  have just seen is instant.
+- **Linux: fixed a crash** after a few hundred videos or sounds in one sitting.
+- Still so on Linux: each video or sound opened keeps about 12 MB of memory until Periscope
+  closes. It is in the system's media player.
+
 ## New in 1.0
 
 The first stable release.
