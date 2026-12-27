@@ -8,8 +8,8 @@ else, the bytes follow.
 [releases page](https://github.com/douggreenak/Periscope/releases); they are not signed by Apple or Microsoft.
 See the [roadmap](ROADMAP.md).
 
-Periscope is a viewer and deliberately edits nothing, though it can
-[export a file to another format](#exporting). It can hand the current file to another
+Periscope is a viewer first. It can [edit documents and spreadsheets](#editing) when asked, never
+photos, and [export a file to another format](#exporting). It can hand the current file to another
 app with *Open With*.
 
 - Opens a file and moves through its folder, or opens a folder as a grid of thumbnails.
@@ -188,6 +188,32 @@ XLSX files only.
 Documents are set out without their pictures or page layout. Nothing they link to is fetched,
 and no script in them is run. Ctrl+U (⌥⌘U) shows the source of one.
 
+## Editing
+
+Press **Edit** (the pencil, or Ctrl+Shift+E, ⇧⌘E on a Mac) to change a document or sheet. Files
+are never edited just by looking at them: the editor is a separate step, nothing is written until
+**Save**, closing with unsaved changes asks first, and a copy of the file as it was is kept in
+Periscope's backups (the last 40, in `~/.local/share/Periscope/Backups`,
+`~/Library/Application Support/Periscope/Backups` or `%LOCALAPPDATA%\Periscope\Backups`).
+
+Only the words or cells you change are rewritten. Macros, charts, pivot tables, comments,
+pictures, styles and everything else are carried over byte for byte.
+
+| Files | What can be changed |
+|---|---|
+| XLSX, XLSM, XLTX, XLTM | Cell values, and formulas built from cell references and common functions |
+| ODS | Cell values |
+| CSV, TSV | Cells |
+| DOCX, DOCM, DOTX, DOTM, ODT | The words of each paragraph, keeping the formatting around them |
+| Text and code (up to 2 MB) | Everything, keeping the encoding and line endings |
+
+Some things are refused because changing them could damage the file or lose something: protected
+or signed files, files with a password, merged cells other than the first, table headings, pivot
+tables, array formulas, and paragraphs with fields or tracked changes. Paragraphs, rows and sheets
+cannot be added or removed (typing past the end of a sheet does add cells). The old binary XLS,
+XLSB and DOC formats and PowerPoint cannot be edited. Periscope does not work formulas out, so
+they show their new results after the file is next opened in a spreadsheet app.
+
 ## Known limits
 
 - **Linux keeps about 10 MB of memory for every video opened** until Periscope closes. It is lost in
@@ -271,6 +297,7 @@ open macos/build/Periscope.app
 | T, I | Show or hide thumbnails, details |
 | ?, F1 | List of shortcuts |
 | Ctrl+U | Source of a document or sheet |
+| Ctrl+Shift+E | Edit a document or sheet |
 
 For files, each system has the keys of its own file manager:
 

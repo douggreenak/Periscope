@@ -57,6 +57,11 @@
                     <FontIcon Glyph="&#xE7AD;" />
                 </AppBarButton.Icon>
             </AppBarButton>
+            <AppBarButton x:Name="EditButton" Width="44" Label="Edit" ToolTipService.ToolTip="Edit (Ctrl+Shift+E)" Visibility="Collapsed">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE70F;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <AppBarButton x:Name="DefaultButton" Width="44" Label="Open in default program" ToolTipService.ToolTip="Open in default program (Ctrl+Enter)">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xE8A7;" />

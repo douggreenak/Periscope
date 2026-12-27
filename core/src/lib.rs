@@ -8,6 +8,7 @@ mod develop;
 mod disk;
 mod djvu;
 mod documents;
+mod edit;
 mod export;
 mod ffi;
 mod flash;
@@ -43,6 +44,7 @@ mod tiffs;
 mod update;
 
 pub use decode::{decode, explain, Error, Frame, Image};
+pub use edit::{backup_folder, editable, EditKind, Editor, Paragraph};
 pub use export::{export, playable, playable_download, targets, Progress, Target};
 pub use folder::{kind_of, natural_cmp, show_hidden, Folder, MediaKind, Sort};
 pub use grid::{column_name, table, Sheet, Table, Value};

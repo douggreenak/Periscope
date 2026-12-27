@@ -1,5 +1,13 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 1.2.0
+
+- **Edit documents and spreadsheets.** Press the pencil (Ctrl+Shift+E, ⇧⌘E on a Mac) to change
+  cells in XLSX, XLSM, ODS, CSV and TSV files, words in DOCX, DOCM and ODT files, and any text
+  file. Nothing is written until you press Save, and a copy of the file as it was is kept.
+  Macros, charts, pivot tables, comments and formatting are left as they were. Changes that could
+  damage a file are refused.
+
 ## New in 1.1.0
 
 - **Spreadsheets are shown as spreadsheets.** XLSX, XLS, XLSB, ODS, CSV and TSV files open as a

@@ -199,7 +199,7 @@ fn value(c: &Cell) -> Value {
     }
 }
 
-fn plain_number(v: f64) -> String {
+pub(crate) fn plain_number(v: f64) -> String {
     let short = format!("{v:.14e}").parse::<f64>().unwrap_or(v);
     short.to_string()
 }
@@ -232,6 +232,7 @@ fn others(path: &Path) -> Option<Vec<Sheet>> {
 fn open_xml(path: &Path) -> Option<Vec<Sheet>> {
     let styles = styles(path);
     let mut book: Xlsx<_> = calamine::open_workbook(path).ok()?;
+    let unworked = awaiting_values(path);
     let mut sheets = Vec::new();
     let mut read = 0usize;
     for name in book.sheet_names() {
@@ -264,24 +265,65 @@ fn open_xml(path: &Path) -> Option<Vec<Sheet>> {
             grid.put(row as usize, column as usize, shown);
         }
         cut |= grid.full;
+        drop(cells);
+        if unworked {
+            formulas_as_written(&mut book, &name, &mut grid);
+        }
         sheets.push(grid.sheet(name, cut));
     }
     Some(sheets)
 }
 
+/// Whether the workbook asks to have its formulas worked out when opened, as
+/// one saved by Periscope does. A new formula has no value until then.
+fn awaiting_values(path: &Path) -> bool {
+    let read = || -> Option<Vec<u8>> {
+        let mut archive = zip::ZipArchive::new(BufReader::new(File::open(path).ok()?)).ok()?;
+        crate::text::entry(&mut archive, "xl/workbook.xml", 8 * 1024 * 1024).ok()
+    };
+    read().is_some_and(|x| String::from_utf8_lossy(&x).contains("fullCalcOnLoad=\"1\""))
+}
+
+fn formulas_as_written<R: Read + Seek>(book: &mut Xlsx<R>, name: &str, grid: &mut Grid) {
+    let Ok(mut cells) = book.worksheet_cells_reader(name) else {
+        return;
+    };
+    let mut read = 0;
+    while let Ok(Some(cell)) = cells.next_formula() {
+        read += 1;
+        if read > 2 * MAX_CELLS {
+            break;
+        }
+        let (row, column) = cell.get_position();
+        let (row, column) = (row as usize, column as usize);
+        let shown = grid.rows.get(row).and_then(|r| r.get(column));
+        if !cell.get_value().is_empty() && shown.is_none_or(|v| v.text.is_empty()) {
+            let text = tidy(format!("={}", cell.get_value()));
+            grid.put(
+                row,
+                column,
+                Value {
+                    text,
+                    number: false,
+                },
+            );
+        }
+    }
+}
+
 /// The parts of a number format that change how a number reads.
 #[derive(Clone, Default, PartialEq, Debug)]
-struct Form {
-    percent: bool,
-    grouped: bool,
+pub(crate) struct Form {
+    pub(crate) percent: bool,
+    pub(crate) grouped: bool,
     decimals: Option<usize>,
-    before: String,
-    after: String,
+    pub(crate) before: String,
+    pub(crate) after: String,
 }
 
 impl Form {
     /// `None` for a format that says nothing this can use.
-    fn of(id: u32, code: Option<&str>) -> Option<Form> {
+    pub(crate) fn of(id: u32, code: Option<&str>) -> Option<Form> {
         let code = match (code, id) {
             (Some(code), _) => code,
             (None, 2) => "0.00",
@@ -360,7 +402,7 @@ impl Form {
         digits.then_some(form)
     }
 
-    fn show(&self, v: f64) -> String {
+    pub(crate) fn show(&self, v: f64) -> String {
         let v = if self.percent { v * 100.0 } else { v };
         let decimals = self.decimals.unwrap_or(0).min(15);
         let digits = format!("{:.decimals$}", v.abs());

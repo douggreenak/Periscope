@@ -62,6 +62,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("F", "Full screen"),
             ("S", "Slideshow"),
             ("Ctrl+U", "Source of a document or sheet"),
+            ("Ctrl+Shift+E", "Edit a document or sheet"),
             ("Page Up, Page Down", "Turn pages"),
             ("I", "Details"),
             ("T", "Row of thumbnails"),
@@ -93,6 +94,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 ];
 
 pub struct Viewer {
+    edit: gtk::Button,
     pub window: adw::ApplicationWindow,
     title: adw::WindowTitle,
     stack: gtk::Stack,
@@ -225,6 +227,7 @@ impl Viewer {
             &section(&[
                 ("Row of Thumbnails", "win.thumbnails"),
                 ("Details", "win.details-shown"),
+                ("Edit…", "win.edit"),
                 ("Source of Document", "win.source"),
             ]),
         );
@@ -278,6 +281,11 @@ impl Viewer {
             "win.fullscreen",
         );
         header.pack_end(&full);
+        // Only for files that can be changed; editing is never a stray key.
+        let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+        edit.set_tooltip_text(Some("Edit (Ctrl+Shift+E)"));
+        edit.set_action_name(Some("win.edit"));
+        edit.set_visible(false);
         header.pack_end(&button(
             "user-trash-symbolic",
             "Move to Trash (Del)",
@@ -294,6 +302,7 @@ impl Viewer {
             "win.open-default",
         );
         header.pack_end(&default);
+        header.pack_end(&edit);
         let rotate = button("object-rotate-right-symbolic", "Rotate (R)", "win.rotate");
         header.pack_end(&rotate);
 
@@ -464,6 +473,7 @@ impl Viewer {
 
         let viewer = Rc::new(Viewer {
             window,
+            edit,
             title,
             stack,
             canvas,
@@ -1330,6 +1340,7 @@ impl Viewer {
         self.loader.prefetch([]);
 
         let Some(path) = self.current() else {
+            self.edit.set_visible(false);
             self.canvas.show_picture(None);
             self.show_details();
             self.show_empty();
@@ -1337,6 +1348,7 @@ impl Viewer {
         };
         self.update_title();
         self.set_actions_enabled(true);
+        self.edit.set_visible(periscope_core::editable(&path));
         self.browser.select(self.index.get());
         self.read_ahead();
 
@@ -1509,6 +1521,28 @@ impl Viewer {
             adjustment.into_iter().for_each(|a| a.set_value(0.0));
         }
         self.text.grab_focus();
+    }
+
+    /// Opens the editor, if this file is one that can be changed.
+    fn edit(self: &Rc<Self>) {
+        let Some(path) = self.current() else {
+            return;
+        };
+        if self.in_grid() || !periscope_core::editable(&path) {
+            return;
+        }
+        self.stop_slideshow();
+        let viewer = Rc::downgrade(self);
+        let saved = move || {
+            if let Some(v) = viewer.upgrade() {
+                v.show();
+            }
+        };
+        if let Err(why) = crate::editor::open(&self.window, &path, saved) {
+            let dialog = adw::AlertDialog::new(Some("Cannot Edit This File"), Some(&why));
+            dialog.add_response("ok", "OK");
+            dialog.present(Some(&self.window));
+        }
     }
 
     /// Turns between a document set out and what is written in its file.
@@ -2125,6 +2159,7 @@ impl Viewer {
             }
         });
         self.add_action("export", export::open);
+        self.add_action("edit", |v| v.edit());
         self.add_action("fullscreen", |v| {
             v.window.set_fullscreened(!v.window.is_fullscreen())
         });
@@ -2191,6 +2226,7 @@ impl Viewer {
                 Key::comma if ctrl => "preferences",
                 Key::o if ctrl => "open",
                 Key::O if ctrl => "open-folder",
+                Key::E if ctrl => "edit",
                 Key::e if ctrl => "export",
                 Key::Delete if shift => "delete",
                 Key::Menu => {

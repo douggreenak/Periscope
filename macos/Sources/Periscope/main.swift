@@ -243,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             OpenWith.item(for: viewer),
             item("Show in Finder", #selector(V.showInFinder(_:)), "r"),
             item("Export…", #selector(V.exportItem(_:)), "e"),
+            item("Edit…", #selector(V.editFile(_:)), "e", [.command, .shift]),
             .separator(),
             item("Get Info", #selector(V.toggleDetails(_:)), "i"),
             item("Rename…", #selector(V.renameItem(_:))),

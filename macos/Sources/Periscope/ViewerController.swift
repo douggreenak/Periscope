@@ -1,5 +1,6 @@
 import AVKit
 import AppKit
+import CPeriscope
 import UniformTypeIdentifiers
 
 final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation,
@@ -228,7 +229,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     /// Asks first if something is still being exported.
-    func mayClose() -> Bool { exporter.mayClose() }
+    func mayClose() -> Bool { (editor?.mayClose() ?? true) && exporter.mayClose() }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         content.fullScreen = true
@@ -249,6 +250,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     var current: URL? { files.indices.contains(index) ? files[index] : nil }
+    private var canEdit = false
+    private var editor: EditorSheet?
 
     func open(_ url: URL, remember: Bool = true) {
         stopSlideshow()
@@ -498,6 +501,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         if !grid.isHidden { showOnly(pictureView) }
         fileWatch?.cancel()
         fileWatch = current.flatMap { watcher($0) }
+        canEdit = current.map { ps_editable($0.path) } ?? false
         shownStamp = current.map(fileStamp) ?? ""
         // Nothing but the pictures coming up should compete with this one.
         loader.prefetch([])
@@ -615,6 +619,30 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
                 self.window?.makeFirstResponder(self.textView.text)
             }
         }
+    }
+
+    /// Opens the editor over the window. A clear step of its own, so that no
+    /// stray key can change a file.
+    @objc func editFile(_ sender: Any?) {
+        guard let url = current, grid.isHidden, canEdit, let window,
+            window.attachedSheet == nil
+        else { return }
+        slideshow?.invalidate()
+        slideshow = nil
+        var why: UnsafeMutablePointer<CChar>?
+        guard let handle = ps_edit_open(url.path, &why) else {
+            let alert = NSAlert()
+            alert.messageText = "Cannot Edit This File"
+            alert.informativeText = taken(why)
+            alert.beginSheetModal(for: window)
+            return
+        }
+        let editor = EditorSheet(
+            handle, url: url, over: window,
+            saved: { [weak self] in self?.show() },
+            closed: { [weak self] in self?.editor = nil })
+        self.editor = editor
+        editor.begin()
     }
 
     /// Turns between a document set out and what is written in its file.
@@ -1081,6 +1109,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        // Nothing behind the editor's sheet may be moved, renamed or binned.
+        if window?.attachedSheet != nil { return false }
+        if item.action == #selector(editFile(_:)) { return canEdit }
         if item.action == #selector(sortBy(_:)) {
             item.state = item.tag == sort.rawValue ? .on : .off
             return true
@@ -1216,6 +1247,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             "default", "Open in Default App (⌥⌘O)", "arrow.up.forward.app",
             #selector(openInDefault(_:))
         ),
+        ("edit", "Edit (⇧⌘E)", "pencil", #selector(editFile(_:))),
         ("export", "Export (⌘E)", "square.and.arrow.up", #selector(exportItem(_:))),
         ("trash", "Move to Trash (⌘⌫)", "trash", #selector(moveToTrash(_:))),
         (
@@ -1226,7 +1258,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
     /// Buttons that would do nothing are greyed.
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        if window?.attachedSheet != nil { return false }
         switch item.itemIdentifier.rawValue {
+        case "edit": return canEdit
         case "open", "fullscreen": return true
         case "up": return directory != nil
         case "rotate": return current != nil && !pictureView.isHidden && pictureView.onTurn == nil
@@ -1237,7 +1271,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .init("open"), .init("previous"), .init("next"), .init("up"), .flexibleSpace, .init("grid"), .init("rotate"),
-            .init("default"), .init("export"), .init("trash"), .init("fullscreen"),
+            .init("edit"), .init("default"), .init("export"), .init("trash"), .init("fullscreen"),
         ]
     }
 

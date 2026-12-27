@@ -91,8 +91,35 @@ public sealed class TableView : Grid
 
     public bool HasPicked => to != null;
 
-    public void Show(TableFile? shown)
+    /// <summary>Told of the cell picked.</summary>
+    public event Action? PickedChanged;
+    /// <summary>Cells changed since the table was read, by sheet, row and column.</summary>
+    private readonly Dictionary<(int, int, int), (string Text, bool Number)> changed = new();
+    /// <summary>Empty rows and columns past the end, to type into while editing.</summary>
+    public (int Rows, int Columns) Room;
+
+    /// <summary>The sheet's name and the cell the next keys go to.</summary>
+    public (string Sheet, int Row, int Column)? Picked =>
+        to is { } at && table != null ? (table.Name(sheet), at.Row, at.Column) : null;
+
+    public void Pick(int row, int column)
     {
+        from = to = (row, column);
+        Reveal((row, column));
+        PickedChanged?.Invoke();
+    }
+
+    /// <summary>Shows text in a cell of the sheet in sight.</summary>
+    public void SetValue(int row, int column, string text, bool number)
+    {
+        changed[(sheet, row, column)] = (text, number);
+        cache.Remove(row);
+        Draw();
+    }
+
+    public void Show(TableFile? shown, int at = 0)
+    {
+        changed.Clear();
         table?.Dispose();
         table = shown;
         tabs.Children.Clear();
@@ -104,19 +131,20 @@ public sealed class TableView : Grid
             tab.Click += (_, _) => ShowSheet(index);
             tabs.Children.Add(tab);
         }
-        ShowSheet(0);
+        ShowSheet(Math.Clamp(at, 0, Math.Max(0, count - 1)));
     }
 
     private void ShowSheet(int index)
     {
         sheet = index;
-        rows = table?.Rows(sheet) ?? 0;
+        rows = (table?.Rows(sheet) ?? 0) + Room.Rows;
         cache.Clear();
         from = to = null;
-        var columns = table?.Columns(sheet) ?? 0;
+        var held = table?.Columns(sheet) ?? 0;
+        var columns = held + Room.Columns;
         edges = new double[columns + 1];
         for (var c = 0; c < columns; c++)
-            edges[c + 1] = edges[c] + Math.Round(table!.Width(sheet, c) * Character + 20);
+            edges[c + 1] = edges[c] + Math.Round((c < held ? table!.Width(sheet, c) : 10) * Character + 20);
         gutter = Math.Round(Math.Max(2, Math.Max(rows, 1).ToString().Length) * Character + 18);
         for (var i = 0; i < tabs.Children.Count; i++)
             ((ToggleButton)tabs.Children[i]).IsChecked = i == sheet;
@@ -127,6 +155,7 @@ public sealed class TableView : Grid
         across.Value = down.Value = 0;
         Bounds();
         Draw();
+        PickedChanged?.Invoke();
     }
 
     /// <summary>Tells the scroll bars how much there is to scroll over.</summary>
@@ -195,7 +224,19 @@ public sealed class TableView : Grid
     {
         if (cache.TryGetValue(row, out var known)) return known;
         if (cache.Count > 500) cache.Clear();
-        return cache[row] = table!.Row(sheet, row);
+        var found = table!.Row(sheet, row);
+        foreach (var ((s, r, column), value) in changed)
+        {
+            if (s != sheet || r != row) continue;
+            if (column >= found.Length)
+            {
+                var had = found.Length;
+                Array.Resize(ref found, column + 1);
+                for (var i = had; i < column; i++) found[i] = ("", false);
+            }
+            found[column] = value;
+        }
+        return cache[row] = found;
     }
 
     private static string Letters(int column)
@@ -303,6 +344,7 @@ public sealed class TableView : Grid
         dragging = canvas.CapturePointer(e.Pointer);
         e.Handled = true;
         Draw();
+        PickedChanged?.Invoke();
     }
 
     private void Drag(object sender, PointerRoutedEventArgs e)
@@ -338,6 +380,7 @@ public sealed class TableView : Grid
         if (!stretch || from == null) from = next;
         to = next;
         Reveal(next);
+        PickedChanged?.Invoke();
     }
 
     public void ScrollRows(int count) => down.Value += count * RowHeight;

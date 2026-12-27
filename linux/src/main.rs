@@ -9,6 +9,7 @@ use periscope_core::{Loader, PixelOrder};
 
 mod browser;
 mod canvas;
+mod editor;
 mod export;
 mod files;
 mod grid;

@@ -4,8 +4,9 @@
 
 Periscope opens **any file** and shows the best view of it: pictures and video first,
 then 3D models, documents, text, archives and, failing all else, the bytes. It moves
-between folders and does light file actions (rename, trash, copy, open with). Editing,
-cloud sync and library management stay out of scope.
+between folders and does light file actions (rename, trash, copy, open with). Documents,
+sheets and text can be edited in a separate step (1.2), changing only what was asked. Photo
+editing, cloud sync and library management stay out of scope.
 
 ## The file handler (0.4)
 
@@ -218,7 +219,7 @@ so no milestone is complete yet.
 
 ### After 1.0
 Flatpak and winget, translations, an accessibility pass, trackpad gestures on macOS, signed builds.
-HDR display output, side-by-side compare, rating and culling. Editing stays out of scope.
+HDR display output, side-by-side compare, rating and culling. Photo editing stays out of scope.
 
 ## Risks
 

@@ -2,6 +2,7 @@
 #ifndef PERISCOPE_H
 #define PERISCOPE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -135,3 +136,32 @@ uint32_t ps_image_delay_ms(const PsImage *image, size_t frame);
 void ps_image_free(PsImage *image);
 
 #endif
+
+/* Editing. An editor changes only the words or cells asked for and carries the
+ * rest of the file, macros and all, over untouched. Nothing is written until
+ * ps_edit_save, which keeps a copy of the file as it was. Strings returned are
+ * freed with ps_string_free. */
+typedef struct PsEditor PsEditor;
+bool ps_editable(const char *path);
+PsEditor *ps_edit_open(const char *path, char **error);
+void ps_edit_free(PsEditor *editor);
+/* 0 text, 1 spreadsheet, 2 paragraphs. */
+uint32_t ps_edit_kind(const PsEditor *editor);
+bool ps_edit_dirty(const PsEditor *editor);
+char *ps_edit_note(const PsEditor *editor);
+char *ps_edit_text(const PsEditor *editor);
+/* For a document the text is a line to a paragraph, with breaks inside one as
+ * U+2028. Null if taken; else why not. */
+char *ps_edit_set_text(PsEditor *editor, const char *text);
+/* Where ok comes back false, the string says why. */
+char *ps_edit_cell(PsEditor *editor, const char *sheet, size_t row, size_t column, bool *ok);
+char *ps_edit_set_cell(PsEditor *editor, const char *sheet, size_t row, size_t column,
+                       const char *text, bool *ok);
+size_t ps_edit_paragraphs(const PsEditor *editor);
+char *ps_edit_paragraph(const PsEditor *editor, size_t i);
+uint8_t ps_edit_heading(const PsEditor *editor, size_t i);
+/* Null if the paragraph can be changed. */
+char *ps_edit_locked(const PsEditor *editor, size_t i);
+char *ps_edit_set_paragraph(PsEditor *editor, size_t i, const char *text);
+/* Null when saved. */
+char *ps_edit_save(PsEditor *editor);

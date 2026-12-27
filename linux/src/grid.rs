@@ -2,6 +2,7 @@
 //! laid out, so a sheet of a hundred thousand rows scrolls as a small one does.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -43,6 +44,13 @@ mod imp {
         pub across: gtk::Adjustment,
         pub down: gtk::Adjustment,
         pub(super) picked: Cell<Option<Picked>>,
+        /// Cells changed since the table was read, by sheet, row and column.
+        pub changed: RefCell<HashMap<(usize, usize, usize), (String, bool)>>,
+        /// Empty rows and columns past the end, to type into while editing.
+        pub room: Cell<(usize, usize)>,
+        /// Told of the cell picked.
+        #[allow(clippy::type_complexity)]
+        pub on_pick: RefCell<Option<Rc<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -97,7 +105,53 @@ impl Cells {
             .borrow()
             .as_ref()
             .and_then(|t| t.sheets.get(imp.sheet.get()))
-            .map_or((0, 0), |s| (s.rows.len(), s.widths.len()))
+            .map_or((0, 0), |s| {
+                let (rows, columns) = imp.room.get();
+                (s.rows.len() + rows, s.widths.len() + columns)
+            })
+    }
+
+    /// Room to type past what is there.
+    pub fn set_room(&self, rows: usize, columns: usize) {
+        self.imp().room.set((rows, columns));
+    }
+
+    pub fn connect_pick(&self, told: impl Fn() + 'static) {
+        self.imp().on_pick.replace(Some(Rc::new(told)));
+    }
+
+    fn told(&self) {
+        let told = self.imp().on_pick.borrow().clone();
+        if let Some(told) = told {
+            told();
+        }
+    }
+
+    /// The sheet's name and the cell the next keys go to.
+    pub fn picked(&self) -> Option<(String, usize, usize)> {
+        let imp = self.imp();
+        let (row, column) = imp.picked.get()?.to;
+        let table = imp.table.borrow().clone()?;
+        let sheet = table.sheets.get(imp.sheet.get())?;
+        Some((sheet.name.clone(), row, column))
+    }
+
+    pub fn pick(&self, row: usize, column: usize) {
+        self.imp().picked.set(Some(Picked {
+            from: (row, column),
+            to: (row, column),
+        }));
+        self.reveal((row, column));
+        self.queue_draw();
+        self.told();
+    }
+
+    /// Shows `text` in a cell of the sheet in sight.
+    pub fn set_value(&self, row: usize, column: usize, text: String, number: bool) {
+        let imp = self.imp();
+        let key = (imp.sheet.get(), row, column);
+        imp.changed.borrow_mut().insert(key, (text, number));
+        self.queue_draw();
     }
 
     fn show_sheet(&self, sheet: usize) {
@@ -116,11 +170,12 @@ impl Cells {
             .and_then(|t| t.sheets.get(sheet))
         {
             let mut at = 0.0;
-            for &characters in &s.widths {
+            let room = std::iter::repeat_n(&10u16, imp.room.get().1);
+            for &characters in s.widths.iter().chain(room) {
                 at += (f64::from(characters) * digit + 2.0 * PAD + 2.0).round();
                 edges.push(at);
             }
-            let digits = s.rows.len().max(1).ilog10() + 1;
+            let digits = (s.rows.len() + imp.room.get().0).max(1).ilog10() + 1;
             imp.gutter
                 .set((f64::from(digits.max(2)) * digit + 2.0 * PAD).round());
         }
@@ -206,6 +261,7 @@ impl Cells {
         imp.picked.set(Some(next));
         self.reveal(next.to);
         self.queue_draw();
+        self.told();
     }
 
     fn pick_all(&self) {
@@ -306,9 +362,10 @@ impl Cells {
         };
 
         let first_row = (down / row) as usize;
-        let last_row = (((down + height) / row) as usize + 1).min(sheet.rows.len());
+        let last_row = (((down + height) / row) as usize + 1).min(self.size().0);
         let first_column = edges.partition_point(|&e| e <= across).saturating_sub(1);
-        let columns = sheet.widths.len();
+        let columns = self.size().1;
+        let changed = imp.changed.borrow();
 
         // The cells.
         snapshot.push_clip(&graphene::Rect::new(
@@ -332,13 +389,18 @@ impl Cells {
                 }) {
                     fill(&gdk::RGBA::new(0.21, 0.52, 0.89, 0.28), x, y, w, row);
                 }
-                if let Some(v) = sheet.rows[r].get(c).filter(|v| !v.text.is_empty()) {
-                    let side = if v.number {
+                let held = sheet.rows.get(r).and_then(|cells| cells.get(c));
+                let shown = changed
+                    .get(&(imp.sheet.get(), r, c))
+                    .map(|v| (v.0.as_str(), v.1))
+                    .or_else(|| held.map(|v| (v.text.as_str(), v.number)));
+                if let Some((text, number)) = shown.filter(|v| !v.0.is_empty()) {
+                    let side = if number {
                         pango::Alignment::Right
                     } else {
                         pango::Alignment::Left
                     };
-                    write(&v.text, x, y, w, side, &ink);
+                    write(text, x, y, w, side, &ink);
                 }
                 fill(&line, x + w - 1.0, y, 1.0, row);
             }
@@ -440,6 +502,7 @@ impl Cells {
                     to,
                 }));
                 c.queue_draw();
+                c.told();
             }
         });
         let cells = self.downgrade();
@@ -510,16 +573,21 @@ impl Grid {
     }
 
     pub fn show(&self, table: Rc<Table>) {
+        self.show_at(table, 0);
+    }
+
+    pub fn show_at(&self, table: Rc<Table>, at: usize) {
         while let Some(tab) = self.tabs.first_child() {
             self.tabs.remove(&tab);
         }
         self.cells.imp().table.replace(Some(table.clone()));
+        self.cells.imp().changed.borrow_mut().clear();
         let named = table.sheets.len() > 1;
         let mut group: Option<gtk::ToggleButton> = None;
         for (i, sheet) in table.sheets.iter().enumerate().filter(|_| named) {
             let tab = gtk::ToggleButton::with_label(&sheet.name);
             tab.set_group(group.as_ref());
-            tab.set_active(i == 0);
+            tab.set_active(i == at);
             group.get_or_insert_with(|| tab.clone());
             let (cells, notice) = (self.cells.clone(), self.notice.clone());
             let all = table.clone();
@@ -528,12 +596,13 @@ impl Grid {
                     cells.show_sheet(i);
                     say(&notice, &all, i);
                     cells.grab_focus();
+                    cells.told();
                 }
             });
             self.tabs.append(&tab);
         }
-        self.cells.show_sheet(0);
-        say(&self.notice, &table, 0);
+        self.cells.show_sheet(at);
+        say(&self.notice, &table, at);
         if let Some(foot) = self.notice.parent() {
             foot.set_visible(named || self.notice.is_visible());
         }
@@ -543,6 +612,7 @@ impl Grid {
     pub fn clear(&self) {
         self.cells.imp().table.take();
         self.cells.imp().picked.set(None);
+        self.cells.imp().changed.borrow_mut().clear();
     }
 
     pub fn select_all(&self) {

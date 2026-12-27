@@ -1,6 +1,6 @@
 # File types
 
-530 file types and how Periscope 1.0 handles each. No list can hold every type there is, but **every file opens**:
+530 file types and how Periscope 1.2 handles each. No list can hold every type there is, but **every file opens**:
 one that is not supported, or not listed here, shows as text if it is text and as a hex dump
 otherwise. A file with an unknown extension, or none, is recognised by its contents where possible.
 

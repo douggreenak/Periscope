@@ -26,6 +26,19 @@ internal static unsafe class Native
 
     [DllImport(Dll)] public static extern IntPtr ps_folder_open_sorted([MarshalAs(Utf8)] string path, int sort, int descending, int mediaOnly);
     [DllImport(Dll)] private static extern IntPtr ps_text([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern byte ps_editable([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_open([MarshalAs(Utf8)] string path, out IntPtr error);
+    [DllImport(Dll)] public static extern void ps_edit_free(IntPtr editor);
+    [DllImport(Dll)] public static extern uint ps_edit_kind(IntPtr editor);
+    [DllImport(Dll)] public static extern byte ps_edit_dirty(IntPtr editor);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_note(IntPtr editor);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_text(IntPtr editor);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_set_text(IntPtr editor, [MarshalAs(Utf8)] string text);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_cell(IntPtr editor, [MarshalAs(Utf8)] string sheet, nuint row, nuint column, out byte ok);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_set_cell(IntPtr editor, [MarshalAs(Utf8)] string sheet, nuint row, nuint column, [MarshalAs(Utf8)] string text, out byte ok);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_save(IntPtr editor);
+    [DllImport(Dll)] public static extern nuint ps_edit_paragraphs(IntPtr editor);
+    [DllImport(Dll)] public static extern IntPtr ps_edit_locked(IntPtr editor, nuint index);
     [DllImport(Dll)] public static extern int ps_scene_is_for([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern IntPtr ps_scene_open([MarshalAs(Utf8)] string path);
     [DllImport(Dll)] public static extern void ps_scene_free(IntPtr scene);
@@ -112,6 +125,9 @@ internal static unsafe class Native
         GC.KeepAlive(report);
         return (status, text);
     }
+
+    /// <summary>Null for no error.</summary>
+    internal static string? TakeError(IntPtr text) => text == IntPtr.Zero ? null : Take(text);
 
     internal static string Take(IntPtr text)
     {
@@ -361,6 +377,62 @@ public sealed class Loader
                     : "Windows needs an extension from the Microsoft Store for this kind of picture. " +
                       "Look there for HEIF, AV1 or JPEG XL.", e);
         }
+    }
+}
+
+/// <summary>A file open for editing. Nothing reaches the disk until Save.</summary>
+public sealed class EditFile : IDisposable
+{
+    private IntPtr handle;
+
+    private EditFile(IntPtr handle) => this.handle = handle;
+
+    public static bool Editable(string path) => Native.ps_editable(path) != 0;
+
+    public static (EditFile? File, string Why) Open(string path)
+    {
+        var handle = Native.ps_edit_open(path, out var why);
+        return handle == IntPtr.Zero ? (null, Native.Take(why)) : (new EditFile(handle), "");
+    }
+
+    /// <summary>0 text, 1 spreadsheet, 2 paragraphs.</summary>
+    public int Kind => (int)Native.ps_edit_kind(handle);
+    public bool Dirty => Native.ps_edit_dirty(handle) != 0;
+    public string Note => Native.Take(Native.ps_edit_note(handle));
+    public string Text => Native.Take(Native.ps_edit_text(handle));
+
+    /// <summary>Null if taken, else why not.</summary>
+    public string? SetText(string text) => Native.TakeError(Native.ps_edit_set_text(handle, text));
+
+    public (bool Ok, string Text) Cell(string sheet, int row, int column)
+    {
+        var answer = Native.ps_edit_cell(handle, sheet, (nuint)row, (nuint)column, out var ok);
+        return (ok != 0, Native.Take(answer));
+    }
+
+    public (bool Ok, string Text) SetCell(string sheet, int row, int column, string text)
+    {
+        var answer = Native.ps_edit_set_cell(handle, sheet, (nuint)row, (nuint)column, text, out var ok);
+        return (ok != 0, Native.Take(answer));
+    }
+
+    public string? Save() => Native.TakeError(Native.ps_edit_save(handle));
+
+    /// <summary>Why each paragraph that cannot be changed cannot, by line.</summary>
+    public Dictionary<int, string> Locks()
+    {
+        var locks = new Dictionary<int, string>();
+        var count = (int)Native.ps_edit_paragraphs(handle);
+        for (var i = 0; i < count; i++)
+            if (Native.TakeError(Native.ps_edit_locked(handle, (nuint)i)) is { } why)
+                locks[i] = why;
+        return locks;
+    }
+
+    public void Dispose()
+    {
+        if (handle != IntPtr.Zero) Native.ps_edit_free(handle);
+        handle = IntPtr.Zero;
     }
 }
 

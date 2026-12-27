@@ -1,7 +1,7 @@
 import AppKit
 import CPeriscope
 
-private func taken(_ text: UnsafeMutablePointer<CChar>?) -> String {
+func taken(_ text: UnsafeMutablePointer<CChar>?) -> String {
     guard let text else { return "" }
     defer { ps_string_free(text) }
     return String(decoding: Data(bytes: text, count: strlen(text)), as: UTF8.self)
@@ -81,6 +81,21 @@ func documentText(_ url: URL) -> NSAttributedString? {
 final class CellsView: NSView {
     var onMenu: (() -> NSMenu?)?
     var onMoved: (() -> Void)?
+    /// Told of the cell picked; and keys, while editing.
+    var onPick: (() -> Void)?
+    var onKey: ((NSEvent) -> Bool)?
+    /// Cells changed since the table was read.
+    var changed: [Place: (String, Bool)] = [:] {
+        didSet { (cache, needsDisplay) = ([:], true) }
+    }
+    /// Empty rows and columns past the end, to type into while editing.
+    var room = (rows: 0, columns: 0)
+
+    struct Place: Hashable {
+        let sheet: Int
+        let row: Int
+        let column: Int
+    }
 
     private var table: TableFile?
     private var sheet = 0
@@ -109,15 +124,17 @@ final class CellsView: NSView {
     func show(_ table: TableFile?, sheet: Int) {
         self.table = table
         self.sheet = sheet
-        rows = table?.rows(sheet) ?? 0
+        rows = (table?.rows(sheet) ?? 0) + room.rows
         cache = [:]
         offset = .zero
         (from, to) = (nil, nil)
         let digit = ("0" as NSString).size(withAttributes: [.font: font]).width
         var at: CGFloat = 0
         edges = [0]
-        for column in 0..<(table?.columns(sheet) ?? 0) {
-            at += (CGFloat(table?.width(sheet, column) ?? 0) * digit + 18).rounded()
+        let held = table?.columns(sheet) ?? 0
+        for column in 0..<(held + room.columns) {
+            let characters = column < held ? table?.width(sheet, column) ?? 0 : 10
+            at += (CGFloat(characters) * digit + 18).rounded()
             edges.append(at)
         }
         gutter = (CGFloat(max(2, String(max(rows, 1)).count)) * digit + 16).rounded()
@@ -183,7 +200,11 @@ final class CellsView: NSView {
     private func words(_ row: Int) -> [(String, Bool)] {
         if let known = cache[row] { return known }
         if cache.count > 500 { cache = [:] }
-        let found = table?.row(sheet, row) ?? []
+        var found = table?.row(sheet, row) ?? []
+        for (place, value) in changed where place.sheet == sheet && place.row == row {
+            while found.count <= place.column { found.append(("", false)) }
+            found[place.column] = value
+        }
         cache[row] = found
         return found
     }
@@ -290,6 +311,7 @@ final class CellsView: NSView {
         if !event.modifierFlags.contains(.shift) || from == nil { from = here }
         to = here
         needsDisplay = true
+        onPick?()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -315,6 +337,29 @@ final class CellsView: NSView {
         if !stretch || from == nil { from = next }
         to = next
         reveal(next)
+        onPick?()
+    }
+
+    /// The sheet's name and the cell the next keys go to.
+    var picked: (sheet: String, row: Int, column: Int)? {
+        guard let to, let table else { return nil }
+        return (table.name(sheet), to.0, to.1)
+    }
+
+    func pick(row: Int, column: Int) {
+        (from, to) = ((row, column), (row, column))
+        reveal((row, column))
+        needsDisplay = true
+        onPick?()
+    }
+
+    /// Shows `text` in a cell of the sheet in sight.
+    func setValue(_ row: Int, _ column: Int, _ text: String, number: Bool) {
+        changed[Place(sheet: sheet, row: row, column: column)] = (text, number)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if onKey?(event) != true { super.keyDown(with: event) }
     }
 
     func scroll(rows count: Int) {
@@ -385,16 +430,17 @@ final class TableFileView: NSView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ table: TableFile?) {
+    func show(_ table: TableFile?, at: Int = 0) {
         self.table = table
+        cells.changed = [:]
         let count = table?.sheets ?? 0
         tabs.segmentCount = count > 1 ? count : 0
         for sheet in 0..<tabs.segmentCount {
             tabs.setLabel(table?.name(sheet) ?? "", forSegment: sheet)
             tabs.setWidth(0, forSegment: sheet)
         }
-        if count > 1 { tabs.selectedSegment = 0 }
-        sheet(0)
+        if count > 1 { tabs.selectedSegment = at }
+        sheet(at)
     }
 
     private func sheet(_ index: Int) {
@@ -405,6 +451,7 @@ final class TableFileView: NSView {
             ? "Only the start of this sheet is shown"
             : table != nil && table?.rows(index) == 0 ? "This sheet is empty" : ""
         needsLayout = true
+        cells.onPick?()
     }
 
     @objc private func tabbed(_ sender: Any?) {

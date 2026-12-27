@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::Frame;
-use crate::{Sheet, Table};
+use crate::{Editor, Sheet, Table};
 
 use crate::{kind_of, Error, Folder, Image, Loader, Package, PixelOrder, Scene, Sort, Update};
 
@@ -20,6 +20,13 @@ pub struct PsImage(Arc<Image>);
 
 /// # Safety
 /// `path` must be null or a NUL-terminated string.
+unsafe fn to_str<'a>(text: *const c_char) -> Option<&'a str> {
+    if text.is_null() {
+        return None;
+    }
+    CStr::from_ptr(text).to_str().ok()
+}
+
 unsafe fn to_path<'a>(path: *const c_char) -> Option<&'a Path> {
     if path.is_null() {
         return None;
@@ -714,5 +721,169 @@ pub unsafe extern "C" fn ps_image_delay_ms(image: *const PsImage, frame: usize) 
 pub unsafe extern "C" fn ps_image_free(image: *mut PsImage) {
     if !image.is_null() {
         drop(Box::from_raw(image));
+    }
+}
+
+// Editing. Where `ok` comes back false, the string says why.
+
+/// Whether to offer to edit `path`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_editable(path: *const c_char) -> bool {
+    to_path(path).is_some_and(crate::editable)
+}
+
+/// Opens `path` for editing, or returns null and puts the reason in `error`.
+/// Free the editor with `ps_edit_free` and the reason with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_open(path: *const c_char, error: *mut *mut c_char) -> *mut Editor {
+    let opened = match to_path(path) {
+        Some(path) => Editor::open(path),
+        None => Err("There is no file.".to_string()),
+    };
+    match opened {
+        Ok(editor) => Box::into_raw(Box::new(editor)),
+        Err(why) => {
+            if !error.is_null() {
+                *error = c_text(why.replace('\0', ""));
+            }
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_free(editor: *mut Editor) {
+    if !editor.is_null() {
+        drop(Box::from_raw(editor));
+    }
+}
+
+/// 0 for text, 1 for a spreadsheet, 2 for a document of paragraphs.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_kind(editor: *const Editor) -> u32 {
+    editor.as_ref().map_or(0, |e| e.kind() as u32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_dirty(editor: *const Editor) -> bool {
+    editor.as_ref().is_some_and(Editor::dirty)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_note(editor: *const Editor) -> *mut c_char {
+    c_text(editor.as_ref().map_or("", |e| e.note()).to_string())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_text(editor: *const Editor) -> *mut c_char {
+    c_text(editor.as_ref().map_or_else(String::new, Editor::text))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_set_text(editor: *mut Editor, text: *const c_char) -> *mut c_char {
+    match (editor.as_mut(), to_str(text)) {
+        (Some(editor), Some(text)) => editor.set_text(text).err().map_or(ptr::null_mut(), c_text),
+        _ => c_text("There is no file.".to_string()),
+    }
+}
+
+unsafe fn answer(result: Result<String, String>, ok: *mut bool) -> *mut c_char {
+    if !ok.is_null() {
+        *ok = result.is_ok();
+    }
+    c_text(result.unwrap_or_else(|why| why).replace('\0', ""))
+}
+
+/// What to put in the box for a cell, or why it cannot be changed.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_cell(
+    editor: *mut Editor,
+    sheet: *const c_char,
+    row: usize,
+    column: usize,
+    ok: *mut bool,
+) -> *mut c_char {
+    let result = match (editor.as_mut(), to_str(sheet)) {
+        (Some(editor), Some(sheet)) => editor.cell(sheet, row, column),
+        _ => Err("There is no file.".to_string()),
+    };
+    answer(result, ok)
+}
+
+/// Sets a cell and returns how it now reads; a number is prefixed with \x01.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_set_cell(
+    editor: *mut Editor,
+    sheet: *const c_char,
+    row: usize,
+    column: usize,
+    text: *const c_char,
+    ok: *mut bool,
+) -> *mut c_char {
+    let result = match (editor.as_mut(), to_str(sheet), to_str(text)) {
+        (Some(editor), Some(sheet), Some(text)) => {
+            editor.set_cell(sheet, row, column, text).map(|v| {
+                let mark = if v.number { "\u{1}" } else { "" };
+                format!("{mark}{}", v.text)
+            })
+        }
+        _ => Err("There is no file.".to_string()),
+    };
+    answer(result, ok)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_paragraphs(editor: *const Editor) -> usize {
+    editor.as_ref().map_or(0, |e| e.paragraphs().len())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_paragraph(editor: *const Editor, i: usize) -> *mut c_char {
+    c_text(
+        editor
+            .as_ref()
+            .map_or_else(String::new, |e| e.paragraph(i))
+            .replace('\0', ""),
+    )
+}
+
+/// 0 for body text, else the heading level.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_heading(editor: *const Editor, i: usize) -> u8 {
+    let paragraph = editor.as_ref().and_then(|e| e.paragraphs().get(i));
+    paragraph.map_or(0, |p| p.heading)
+}
+
+/// Why a paragraph cannot be changed, or null if it can.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_locked(editor: *const Editor, i: usize) -> *mut c_char {
+    let paragraph = editor.as_ref().and_then(|e| e.paragraphs().get(i));
+    paragraph
+        .and_then(|p| p.locked.clone())
+        .map_or(ptr::null_mut(), c_text)
+}
+
+/// Returns null, or why the paragraph was not changed.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_set_paragraph(
+    editor: *mut Editor,
+    i: usize,
+    text: *const c_char,
+) -> *mut c_char {
+    match (editor.as_mut(), to_str(text)) {
+        (Some(editor), Some(text)) => editor
+            .set_paragraph(i, text)
+            .err()
+            .map_or(ptr::null_mut(), c_text),
+        _ => c_text("There is no file.".to_string()),
+    }
+}
+
+/// Returns null, or why nothing was saved.
+#[no_mangle]
+pub unsafe extern "C" fn ps_edit_save(editor: *mut Editor) -> *mut c_char {
+    match editor.as_mut() {
+        Some(editor) => editor.save().err().map_or(ptr::null_mut(), c_text),
+        None => c_text("There is no file.".to_string()),
     }
 }

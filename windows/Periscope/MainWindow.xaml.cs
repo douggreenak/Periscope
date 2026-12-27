@@ -135,6 +135,12 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, e) =>
         {
             SaveSettings();
+            if (editor?.Unsaved == true)
+            {
+                e.Cancel = true;
+                editor.Leave(Close);
+                return;
+            }
             if (loader.Exporting == 0) return;
             e.Cancel = true;
             CloseAfterAsking();
@@ -208,6 +214,7 @@ public sealed partial class MainWindow : Window
         GridButton.Click += (_, _) => ToggleGrid();
         SlideshowButton.Click += (_, _) => ToggleSlideshow();
         SourceButton.Click += (_, _) => ToggleSource();
+        EditButton.Click += (_, _) => Edit();
         // A document keeps to a readable width in a wide window.
         PageView.SizeChanged += (_, e) =>
         {
@@ -305,6 +312,8 @@ public sealed partial class MainWindow : Window
 
     private void OnKey(object sender, KeyRoutedEventArgs e)
     {
+        // The editor has its own keys, and none of the viewer's act behind it.
+        if (editor != null) return;
         if (Bar.IsOpen)
         {
             // The menu moves and chooses for itself; any other key puts it away.
@@ -370,6 +379,7 @@ public sealed partial class MainWindow : Window
             if (e.Key == VirtualKey.O && Down(VirtualKey.Shift)) ChooseFolder();
             else if (e.Key == VirtualKey.O) ChooseFile();
             else if (e.Key == VirtualKey.U) ToggleSource();
+            else if (e.Key == VirtualKey.E && Down(VirtualKey.Shift)) Edit();
             else if (e.Key == VirtualKey.E)
             {
                 if (InGrid && Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
@@ -756,6 +766,7 @@ public sealed partial class MainWindow : Window
             ("Full screen", "F"),
             ("Slideshow", "S"),
             ("Source of a document or sheet", "Ctrl+U"),
+            ("Edit a document or sheet", "Ctrl+Shift+E"),
             ("Turn pages", "Page Up, Page Down"),
             ("Details, row of thumbnails", "I, T"),
         }),
@@ -871,6 +882,52 @@ public sealed partial class MainWindow : Window
         Show();
     }
 
+    private EditorPanel? editor;
+
+    /// <summary>
+    /// Opens the editor over the viewer. A clear step of its own, so that no
+    /// stray key can change a file.
+    /// </summary>
+    private async void Edit()
+    {
+        if (editor != null || asking || InGrid || CurrentFile is not { } file || !EditFile.Editable(file)) return;
+        if (slideshow.IsEnabled) ToggleSlideshow();
+        var (opened, why) = EditFile.Open(file);
+        if (opened == null)
+        {
+            await Tell("Cannot edit this file", why);
+            return;
+        }
+        var panel = new EditorPanel(opened, file, Ask, () => Root.XamlRoot);
+        if (panel.Refused is { } refused)
+        {
+            await Tell("Cannot edit this file", refused);
+            return;
+        }
+        panel.Saved += Show;
+        // Reading the file again behind must not take the keys away.
+        panel.LosingFocus += (_, e) =>
+        {
+            for (var at = e.NewFocusedElement; at != null && at != panel; at = VisualTreeHelper.GetParent(at))
+                if (at == Root)
+                {
+                    e.TryCancel();
+                    return;
+                }
+        };
+        panel.Closed += () =>
+        {
+            Root.Children.Remove(panel);
+            editor = null;
+            Root.Focus(FocusState.Programmatic);
+        };
+        Grid.SetRow(panel, 1);
+        Grid.SetRowSpan(panel, Math.Max(1, Root.RowDefinitions.Count - 1));
+        Canvas.SetZIndex(panel, 10);
+        editor = panel;
+        Root.Children.Add(panel);
+    }
+
     private void ShowOnly(FrameworkElement element)
     {
         foreach (var candidate in new FrameworkElement[] { Scroller, Player, TextView, PageView, Sheet, Card })
@@ -976,6 +1033,7 @@ public sealed partial class MainWindow : Window
         CloseScene();
         HideGrid();
         shownStamp = CurrentFile is { } onScreen ? Stamp(onScreen) : "";
+        EditButton.Visibility = CurrentFile is { } open && EditFile.Editable(open) ? Visibility.Visible : Visibility.Collapsed;
         // Nothing but the pictures coming up should compete with this one.
         loader.Prefetch(Array.Empty<string>());
 
