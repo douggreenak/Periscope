@@ -36,6 +36,7 @@ final class ShortcutsWindow: NSWindowController {
                 ("R, ⇧R", "Rotate right and left"),
                 ("F", "Full screen"),
                 ("S", "Slideshow"),
+                ("⌥⌘U", "Source of a document or sheet"),
                 ("Page Up, Page Down", "Turn pages"),
                 ("⌘I or I", "Details"),
                 ("T", "Row of thumbnails"),

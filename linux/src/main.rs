@@ -11,6 +11,8 @@ mod browser;
 mod canvas;
 mod export;
 mod files;
+mod grid;
+mod page;
 mod prefs;
 mod settings;
 mod update;

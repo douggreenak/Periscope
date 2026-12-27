@@ -79,8 +79,10 @@ And everything else:
 | PDF, Illustrator, DjVu, comics (CBZ, CBR, CB7, CBT) | Its pages |
 | TTF, OTF, TTC, WOFF, WOFF2, EOT, Type 1, BDF, FON | A sample of the font |
 | Audio | A player |
+| Spreadsheets: XLSX, XLS, XLSB, ODS, CSV, TSV | A grid, with a tab for each sheet |
+| Markdown, web pages, Word (DOCX), OpenDocument text, EPUB | A document: headings, lists, tables, bold and italic |
 | Text and code | The text, up to the first 1 MB |
-| Word, Excel, PowerPoint (old and new), OpenDocument, WordPerfect, Works, Publisher, Visio, OneNote, InDesign IDML, XPS, RTF, EPUB, Kindle, FictionBook | The words, without layout |
+| Old Word (DOC), PowerPoint, WordPerfect, Works, Publisher, Visio, OneNote, InDesign IDML, XPS, RTF, Kindle, FictionBook | The words, without layout |
 | EML, MSG | The message and the names of its attachments |
 | PST, OST | An Outlook mailbox's folders and messages |
 | SQLite, dBase | Its tables and rows |
@@ -175,6 +177,17 @@ before any memory is set aside, and the decoders are exercised with randomly dam
 (`core/examples/fuzz.rs`). Very large files are cut short: models over 10 million triangles are
 not drawn.
 
+## Spreadsheets and documents
+
+In a sheet, the arrows and Page keys scroll. Click a cell, or drag over several, and Ctrl+C
+(⌘C) copies them; the arrows then move the selection until Esc. A sheet is shown up to
+100,000 rows and 256 columns. Charts, colours, merged cells and formulas are not drawn: a
+formula shows the value saved with it. Percentages, currency and thousands are formatted in
+XLSX files only.
+
+Documents are set out without their pictures or page layout. Nothing they link to is fetched,
+and no script in them is run. Ctrl+U (⌥⌘U) shows the source of one.
+
 ## Known limits
 
 - **Linux keeps about 10 MB of memory for every video opened** until Periscope closes. It is lost in
@@ -257,6 +270,7 @@ open macos/build/Periscope.app
 | M, L; Shift+← → | Video: mute, repeat; skip 5 seconds |
 | T, I | Show or hide thumbnails, details |
 | ?, F1 | List of shortcuts |
+| Ctrl+U | Source of a document or sheet |
 
 For files, each system has the keys of its own file manager:
 

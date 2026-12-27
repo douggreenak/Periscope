@@ -10,7 +10,7 @@ use super::{escape, whole, zipped, Output};
 const MAX: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
-enum Cell {
+pub(crate) enum Cell {
     Empty,
     Number(f64),
     Bool(bool),
@@ -24,7 +24,7 @@ struct Sheet {
     rows: Vec<Vec<Cell>>,
 }
 
-pub(super) fn reads(format: &str) -> bool {
+pub(crate) fn reads(format: &str) -> bool {
     matches!(
         format,
         "csv" | "tsv" | "xlsx" | "xlsm" | "xltx" | "xltm" | "xls" | "xlsb" | "ods"
@@ -83,7 +83,7 @@ fn book(path: &Path) -> Result<Vec<Sheet>, String> {
     Ok(sheets)
 }
 
-fn cell(data: &Data) -> Cell {
+pub(crate) fn cell(data: &Data) -> Cell {
     match data {
         Data::Empty => Cell::Empty,
         Data::Int(v) => Cell::Number(*v as f64),
@@ -135,6 +135,23 @@ fn days(y: i64, m: i64, d: i64) -> f64 {
 
 /// Reads CSV with whichever separator the first line uses most.
 fn split(text: &str, tabs: bool) -> Vec<Vec<Cell>> {
+    split_with(text, tabs, |text, quoted| {
+        // Quotes say that it is text, whatever it looks like.
+        if quoted {
+            Cell::Text(text)
+        } else {
+            guess(text)
+        }
+    })
+}
+
+/// The fields of delimited text, each made into whatever `make` says, given
+/// its words and whether it was quoted.
+pub(crate) fn split_with<T>(
+    text: &str,
+    tabs: bool,
+    make: impl Fn(String, bool) -> T,
+) -> Vec<Vec<T>> {
     let first = text.lines().next().unwrap_or_default();
     let separator = if tabs {
         '\t'
@@ -153,13 +170,7 @@ fn split(text: &str, tabs: bool) -> Vec<Vec<Cell>> {
     let mut was_quoted = false;
     let mut chars = text.chars().peekable();
     let end = |field: &mut String, was_quoted: &mut bool| {
-        let text = std::mem::take(field);
-        // Quotes say that it is text, whatever it looks like.
-        if std::mem::take(was_quoted) {
-            Cell::Text(text)
-        } else {
-            guess(text)
-        }
+        make(std::mem::take(field), std::mem::take(was_quoted))
     };
     while let Some(c) = chars.next() {
         match c {
@@ -188,7 +199,7 @@ fn split(text: &str, tabs: bool) -> Vec<Vec<Cell>> {
 
 /// A number only if nothing is lost by calling it one: not "007", nor a card
 /// number of more digits than a number holds.
-fn guess(text: String) -> Cell {
+pub(crate) fn guess(text: String) -> Cell {
     if text.is_empty() {
         return Cell::Empty;
     }
@@ -205,7 +216,7 @@ fn guess(text: String) -> Cell {
 }
 
 impl Cell {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Cell::Empty => String::new(),
             Cell::Number(v) => v.to_string(),

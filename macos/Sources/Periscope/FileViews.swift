@@ -131,11 +131,39 @@ final class TextFileView: NSView, NSTextViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// Whether a document is shown set out, kept to a readable width.
+    private var setOut = false
+
     func show(_ string: String) {
-        text.string = string
-        text.textColor = .textColor
+        setOut = false
+        // Its own attributes, or a document's spacing would stay on.
+        text.textStorage?.setAttributedString(
+            NSAttributedString(
+                string: string,
+                attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                    .foregroundColor: NSColor.textColor,
+                ]))
+        margins()
         // Back to the top, whatever the last file was scrolled to.
         text.scroll(.zero)
+    }
+
+    func show(_ document: NSAttributedString) {
+        setOut = true
+        text.textStorage?.setAttributedString(document)
+        margins()
+        text.scroll(.zero)
+    }
+
+    private func margins() {
+        let side = setOut ? max(24, (bounds.width - 760) / 2) : 12
+        text.textContainerInset = NSSize(width: side, height: setOut ? 24 : 10)
+    }
+
+    override func layout() {
+        super.layout()
+        margins()
     }
 }
 

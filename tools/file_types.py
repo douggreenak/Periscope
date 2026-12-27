@@ -261,12 +261,13 @@ mpp|Microsoft Project|T|Properties and words
 ''')
 sec('Text, code and data','Any file that is text is shown as text, whatever its extension, up to 1 MB. There are no syntax colours.','''
 txt log|Plain text|T
-md|Markdown|T|Shown as written, not formatted
+md|Markdown|T|Set out as a document; Ctrl+U shows the source
 rst adoc org tex|Other markup|C|Shown as written
-csv tsv|Tables|C|Shown as text, not as a grid
+csv tsv|Tables|T|A grid
 json jsonl xml yaml yml toml ini cfg conf env properties|Data and settings|C|Shown as text
 plist|Apple settings|T|Binary ones too
-html htm css|Web page|C|Shown as code
+html htm|Web page|T|Words, headings, lists and tables; no styling, scripts or pictures
+css|Style sheet|C|Shown as code
 js jsx tsx mjs vue svelte|Web code|C
 c h cc cpp hpp cs java kt go rs swift py rb php pl lua r jl dart scala hs ex erl clj zig nim f90 m|Program code|C
 sh bash zsh fish bat cmd ps1|Scripts|C

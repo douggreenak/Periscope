@@ -7,6 +7,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::Frame;
+use crate::{Sheet, Table};
 
 use crate::{kind_of, Error, Folder, Image, Loader, Package, PixelOrder, Scene, Sort, Update};
 
@@ -116,6 +117,88 @@ pub unsafe extern "C" fn ps_text(path: *const c_char) -> *mut c_char {
         return ptr::null_mut();
     };
     c_text(crate::text(path))
+}
+
+/// A spreadsheet held open; null if the file is not one that can be read.
+/// Blocks. Free with `ps_table_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_open(path: *const c_char) -> *mut Table {
+    to_path(path)
+        .and_then(crate::table)
+        .map_or(ptr::null_mut(), |t| Box::into_raw(Box::new(t)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_free(table: *mut Table) {
+    if !table.is_null() {
+        drop(Box::from_raw(table));
+    }
+}
+
+unsafe fn sheet<'a>(table: *const Table, i: usize) -> Option<&'a Sheet> {
+    table.as_ref()?.sheets.get(i)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_sheets(table: *const Table) -> usize {
+    table.as_ref().map_or(0, |t| t.sheets.len())
+}
+
+/// Empty for a file that has no named sheets. Free with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_name(table: *const Table, i: usize) -> *mut c_char {
+    c_text(sheet(table, i).map_or_else(String::new, |s| s.name.replace('\0', "")))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_rows(table: *const Table, i: usize) -> usize {
+    sheet(table, i).map_or(0, |s| s.rows.len())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_columns(table: *const Table, i: usize) -> usize {
+    sheet(table, i).map_or(0, |s| s.widths.len())
+}
+
+/// 1 if rows or columns were left out.
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_cut(table: *const Table, i: usize) -> i32 {
+    sheet(table, i).is_some_and(|s| s.cut) as i32
+}
+
+/// The width of a column, in characters.
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_width(table: *const Table, i: usize, column: usize) -> u32 {
+    sheet(table, i)
+        .and_then(|s| s.widths.get(column))
+        .map_or(0, |&w| w.into())
+}
+
+/// The cells of a row with tabs between, each number or date led by the byte 1.
+/// Free with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_table_row(table: *const Table, i: usize, row: usize) -> *mut c_char {
+    let mut out = String::new();
+    let cells = sheet(table, i).and_then(|s| s.rows.get(row));
+    for (column, value) in cells.into_iter().flatten().enumerate() {
+        if column > 0 {
+            out.push('\t');
+        }
+        if value.number {
+            out.push('\u{1}');
+        }
+        out.push_str(&value.text);
+    }
+    c_text(out)
+}
+
+/// A document as RTF, in white letters if `dark`; null if the file is not one
+/// that can be set out. Blocks. Free with `ps_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ps_document_rtf(path: *const c_char, dark: i32) -> *mut c_char {
+    to_path(path)
+        .and_then(crate::document)
+        .map_or(ptr::null_mut(), |d| c_text(d.rtf(dark != 0)))
 }
 
 /// Whether the file is a model, a drawing or a PDF, for `ps_scene_open`.

@@ -8,7 +8,7 @@ mod fonts;
 pub(crate) mod media;
 mod models;
 mod pictures;
-mod tables;
+pub(crate) mod tables;
 mod words;
 
 use std::fs::{self, File};

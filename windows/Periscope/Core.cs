@@ -136,6 +136,24 @@ internal static unsafe class Native
         return (status, text);
     }
 
+    [DllImport(Dll)] private static extern IntPtr ps_table_open([MarshalAs(Utf8)] string path);
+    [DllImport(Dll)] public static extern void ps_table_free(IntPtr table);
+    [DllImport(Dll)] public static extern nuint ps_table_sheets(IntPtr table);
+    [DllImport(Dll)] private static extern IntPtr ps_table_name(IntPtr table, nuint sheet);
+    [DllImport(Dll)] public static extern nuint ps_table_rows(IntPtr table, nuint sheet);
+    [DllImport(Dll)] public static extern nuint ps_table_columns(IntPtr table, nuint sheet);
+    [DllImport(Dll)] public static extern int ps_table_cut(IntPtr table, nuint sheet);
+    [DllImport(Dll)] public static extern uint ps_table_width(IntPtr table, nuint sheet, nuint column);
+    [DllImport(Dll)] private static extern IntPtr ps_table_row(IntPtr table, nuint sheet, nuint row);
+    [DllImport(Dll)] private static extern IntPtr ps_document_rtf([MarshalAs(Utf8)] string path, int dark);
+
+    public static IntPtr TableOpen(string path) => ps_table_open(path);
+    public static string TableName(IntPtr table, int sheet) => Take(ps_table_name(table, (nuint)sheet));
+    public static string TableRow(IntPtr table, int sheet, int row) => Take(ps_table_row(table, (nuint)sheet, (nuint)row));
+
+    /// <summary>A document set out as RTF, or empty if the file is not one.</summary>
+    public static string DocumentRtf(string path, bool dark) => Take(ps_document_rtf(path, dark ? 1 : 0));
+
     /// <summary>File details as label and value pairs.</summary>
     public static List<(string Label, string Value)> Info(string path)
     {
@@ -343,5 +361,38 @@ public sealed class Loader
                     : "Windows needs an extension from the Microsoft Store for this kind of picture. " +
                       "Look there for HEIF, AV1 or JPEG XL.", e);
         }
+    }
+}
+
+/// <summary>A spreadsheet held open by the core.</summary>
+public sealed class TableFile : IDisposable
+{
+    private IntPtr handle;
+
+    private TableFile(IntPtr handle) => this.handle = handle;
+
+    /// <summary>Null if the file is not a spreadsheet that can be read. Blocks.</summary>
+    public static TableFile? Open(string path)
+    {
+        var handle = Native.TableOpen(path);
+        return handle == IntPtr.Zero ? null : new TableFile(handle);
+    }
+
+    public int Sheets => (int)Native.ps_table_sheets(handle);
+    public string Name(int sheet) => Native.TableName(handle, sheet);
+    public int Rows(int sheet) => (int)Native.ps_table_rows(handle, (nuint)sheet);
+    public int Columns(int sheet) => (int)Native.ps_table_columns(handle, (nuint)sheet);
+    public bool Cut(int sheet) => Native.ps_table_cut(handle, (nuint)sheet) != 0;
+    public int Width(int sheet, int column) => (int)Native.ps_table_width(handle, (nuint)sheet, (nuint)column);
+
+    /// <summary>Each cell's words, and whether it is a number.</summary>
+    public (string Text, bool Number)[] Row(int sheet, int row) =>
+        Array.ConvertAll(Native.TableRow(handle, sheet, row).Split('\t'),
+            cell => cell.StartsWith('\u0001') ? (cell[1..], true) : (cell, false));
+
+    public void Dispose()
+    {
+        if (handle != IntPtr.Zero) Native.ps_table_free(handle);
+        handle = IntPtr.Zero;
     }
 }

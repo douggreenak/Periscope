@@ -48,6 +48,9 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     var converting: Stop?
     var shortcuts: ShortcutsWindow?
     let textView = TextFileView()
+    let tableView = TableFileView()
+    /// The file whose source is asked for in place of its set-out form.
+    private var source: URL?
     let pager = Pager()
     /// Names sound files, over the player's controls.
     let soundName = NSTextField(labelWithString: "")
@@ -92,10 +95,12 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
 
         content.onDrop = { [weak self] in self?.open($0) }
         playerView.controlsStyle = .floating
-        content.fill = [pictureView, playerView, textView, card, grid]
+        content.fill = [pictureView, playerView, textView, tableView, card, grid]
         content.strip = strip
         content.details = details
-        for view in [pictureView, playerView, textView, card, grid, strip, details] as [NSView] {
+        for view in [pictureView, playerView, textView, tableView, card, grid, strip, details]
+            as [NSView]
+        {
             content.addSubview(view)
         }
         content.onMenu = { [weak self] in self?.contextMenu() }
@@ -107,6 +112,8 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
         content.exports = exporter.rows
         content.addSubview(exporter.rows)
         textView.isHidden = true
+        tableView.isHidden = true
+        tableView.cells.onMenu = { [weak self] in self?.contextMenu() }
         card.isHidden = true
         card.target = self
         spinner.style = .spinning
@@ -411,9 +418,11 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     func showOnly(_ view: NSView) {
-        for candidate in [pictureView, playerView, textView, card, grid] as [NSView] {
+        for candidate in [pictureView, playerView, textView, tableView, card, grid] as [NSView] {
             candidate.isHidden = candidate !== view
         }
+        // Only the sheet on screen is held on to.
+        if view !== tableView { tableView.show(nil) }
         spinner.isHidden = true
         spinner.stopAnimation(nil)
         content.nothing = current == nil
@@ -584,15 +593,62 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
     }
 
     func showText(_ url: URL, _ generation: Int) {
+        let source = self.source == url
         queue.async {
-            let text = fileText(url)
+            let table = source ? nil : TableFile(url)
+            let document = source || table != nil ? nil : documentText(url)
+            let text = table == nil && document == nil ? fileText(url) : ""
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == generation, self.grid.isHidden else { return }
-                self.textView.show(text)
+                if let table {
+                    self.tableView.show(table)
+                    self.showOnly(self.tableView)
+                    self.window?.makeFirstResponder(self.tableView.cells)
+                    return
+                }
+                if let document {
+                    self.textView.show(document)
+                } else {
+                    self.textView.show(text)
+                }
                 self.showOnly(self.textView)
                 self.window?.makeFirstResponder(self.textView.text)
             }
         }
+    }
+
+    /// Turns between a document set out and what is written in its file.
+    @objc func toggleSource(_ sender: Any?) {
+        guard let url = current, grid.isHidden else { return }
+        switch Kind.of(url) {
+        case .text, .other: break
+        default: return
+        }
+        source = source == url ? nil : url
+        showText(url, generation)
+    }
+
+    /// Keys that move about a sheet. Left and right still turn to other files,
+    /// until a cell is picked.
+    private func sheetKey(_ event: NSEvent) -> Bool {
+        let cells = tableView.cells
+        let shift = event.modifierFlags.contains(.shift)
+        let held = cells.hasPicked
+        switch event.keyCode {
+        case 53 where held: cells.unpick()  // escape
+        case 126 where held || shift: cells.move(rows: -1, columns: 0, stretch: shift)
+        case 125 where held || shift: cells.move(rows: 1, columns: 0, stretch: shift)
+        case 123 where held: cells.move(rows: 0, columns: -1, stretch: shift)
+        case 124 where held: cells.move(rows: 0, columns: 1, stretch: shift)
+        case 126: cells.scroll(rows: -3)
+        case 125: cells.scroll(rows: 3)
+        case 116: cells.scrollPage(-1)
+        case 121: cells.scrollPage(1)
+        case 115: cells.scrollToEnd(false)
+        case 119: cells.scrollToEnd(true)
+        default: return false
+        }
+        return true
     }
 
     func closeScene() {
@@ -1077,6 +1133,7 @@ final class ViewerController: NSWindowController, NSToolbarDelegate, NSMenuItemV
             }
             return true
         }
+        if !tableView.isHidden && sheetKey(event) { return true }
         // Text scrolls for itself: up, down, the page keys, Home and End.
         if !textView.isHidden && [126, 125, 116, 121, 115, 119].contains(event.keyCode) {
             return false

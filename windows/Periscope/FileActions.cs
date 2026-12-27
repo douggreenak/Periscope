@@ -428,12 +428,16 @@ public sealed partial class MainWindow
                 default: return false;
             }
         }
-        var reading = !InGrid && TextView.Visibility == Visibility.Visible;
+        // Words or cells picked out are what Ctrl+C is for.
+        var reading = Reading && (TextView.Visibility == Visibility.Visible
+            ? TextView.SelectionLength > 0
+            : PageView.Document.Selection.Length != 0);
+        var cells = !InGrid && Sheet.Visibility == Visibility.Visible && Sheet.HasPicked;
         switch (e.Key)
         {
             case VirtualKey.A when InGrid: Tiles.SelectAll(); return true;
             case VirtualKey.C when shift: CopyPath(); return true;
-            case VirtualKey.C when reading && TextView.SelectionLength > 0: return false;
+            case VirtualKey.C when reading || cells: return false;
             case VirtualKey.C or VirtualKey.Insert: Copy(); return true;
             case VirtualKey.X: Copy(cut: true); return true;
             case VirtualKey.V: Paste(); return true;
@@ -482,6 +486,9 @@ public sealed partial class MainWindow
         // Its own menu would come first.
         TextView.ContextFlyout = null;
         TextView.ContextMenuOpening += (_, e) => e.Handled = true;
+        PageView.ContextFlyout = null;
+        PageView.ContextMenuOpening += (_, e) => e.Handled = true;
+        PageView.SelectionFlyout = null;
         // The mouse's own back and forward buttons.
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
         {
@@ -559,6 +566,16 @@ public sealed partial class MainWindow
         openMenu = menu;
         void Add(string text, string glyph, string key, Action action, bool enabled = true) =>
             Item(menu, text, glyph, key, action, enabled);
+        if (!InGrid && PageView.Visibility == Visibility.Visible && PageView.Document.Selection.Length != 0)
+        {
+            Add("Copy text", "\uE8C8", "Ctrl+C", () => PageView.Document.Selection.Copy());
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
+        if (!InGrid && Sheet.Visibility == Visibility.Visible && Sheet.HasPicked)
+        {
+            Add("Copy cells", "\uE8C8", "Ctrl+C", Sheet.Copy);
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
         if (!InGrid && TextView.Visibility == Visibility.Visible && TextView.SelectionLength > 0)
         {
             Add("Copy text", "", "Ctrl+C", () => TextView.CopySelectionToClipboard());

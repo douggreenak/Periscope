@@ -1,7 +1,8 @@
 <Window
     x:Class="Periscope.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Periscope">
 
     <Grid x:Name="Root" AllowDrop="True" IsTabStop="True" Background="Transparent">
         <Grid.RowDefinitions>
@@ -81,6 +82,7 @@
                 <AppBarButton x:Name="OpenFolderButton" Label="Open folder…" KeyboardAcceleratorTextOverride="Ctrl+Shift+O" />
                 <AppBarSeparator />
                 <AppBarButton x:Name="SlideshowButton" Label="Slideshow" KeyboardAcceleratorTextOverride="S" />
+                <AppBarButton x:Name="SourceButton" Label="Show source" KeyboardAcceleratorTextOverride="Ctrl+U" />
                 <AppBarButton Label="Zoom" KeyboardAcceleratorTextOverride="›">
                     <AppBarButton.Flyout>
                         <MenuFlyout>
@@ -199,6 +201,9 @@
                      IsSpellCheckEnabled="False" FontFamily="Consolas" FontSize="13" BorderThickness="0"
                      Padding="14,10" Visibility="Collapsed"
                      ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+            <RichEditBox x:Name="PageView" IsReadOnly="True" IsSpellCheckEnabled="False" BorderThickness="0"
+                         Padding="24" Visibility="Collapsed" />
+            <local:TableView x:Name="Sheet" Visibility="Collapsed" />
             <!-- What stands in for a picture: a file's icon and name, a welcome, or
                  what is wrong, with what can be done about it. -->
             <StackPanel x:Name="Card" Spacing="12" MaxWidth="560" Margin="32" HorizontalAlignment="Center"

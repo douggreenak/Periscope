@@ -283,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             .separator(),
             item("Show Thumbnails", #selector(V.toggleStrip(_:))),
             item("Show Hidden Files", #selector(V.toggleHidden(_:)), ".", [.command, .shift]),
+            item("Show Source", #selector(V.toggleSource(_:)), "u", [.command, .option]),
             item("Photos and Videos Only", #selector(V.toggleMediaOnly(_:))),
             .separator(),
             item("Rotate Right", #selector(V.rotateRight(_:))),

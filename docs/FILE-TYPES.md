@@ -6,12 +6,12 @@ otherwise. A file with an unknown extension, or none, is recognised by its conte
 
 | Status | Meaning | Types |
 |---|---|---|
-| Tested | Opened a file made by other software and it looked or read right | 310 |
+| Tested | Opened a file made by other software and it looked or read right | 314 |
 | Lightly tested | Works with small samples made for the test; no file from everyday use tried | 67 |
 | Not tested | Built, but never tried with a file | 7 |
 | Preview only | Shows the picture stored inside the file, not its real contents | 26 |
 | Preview only, not tested | Built to do the same, but never tried with a real file | 21 |
-| Contents only | Shown as the plain text or zip listing it is | 93 |
+| Contents only | Shown as the plain text or zip listing it is | 89 |
 | Not supported | Opens only as a hex dump, or as text or a zip listing if it happens to be one | 6 |
 
 Unless a note says otherwise, tests were run on Linux. macOS and Windows share the same core, so
@@ -299,12 +299,13 @@ Any file that is text is shown as text, whatever its extension, up to 1 MB. Ther
 | Extension | What it is | Status | Notes |
 |---|---|---|---|
 | `.txt` `.log` | Plain text | Tested |  |
-| `.md` | Markdown | Tested | Shown as written, not formatted |
+| `.md` | Markdown | Tested | Set out as a document; Ctrl+U shows the source |
 | `.rst` `.adoc` `.org` `.tex` | Other markup | Contents only | Shown as written |
-| `.csv` `.tsv` | Tables | Contents only | Shown as text, not as a grid |
+| `.csv` `.tsv` | Tables | Tested | A grid |
 | `.json` `.jsonl` `.xml` `.yaml` `.yml` `.toml` `.ini` `.cfg` `.conf` `.env` `.properties` | Data and settings | Contents only | Shown as text |
 | `.plist` | Apple settings | Tested | Binary ones too |
-| `.html` `.htm` `.css` | Web page | Contents only | Shown as code |
+| `.html` `.htm` | Web page | Tested | Words, headings, lists and tables; no styling, scripts or pictures |
+| `.css` | Style sheet | Contents only | Shown as code |
 | `.js` `.jsx` `.tsx` `.mjs` `.vue` `.svelte` | Web code | Contents only |  |
 | `.c` `.h` `.cc` `.cpp` `.hpp` `.cs` `.java` `.kt` `.go` `.rs` `.swift` `.py` `.rb` `.php` `.pl` `.lua` `.r` `.jl` `.dart` `.scala` `.hs` `.ex` `.erl` `.clj` `.zig` `.nim` `.f90` `.m` | Program code | Contents only |  |
 | `.sh` `.bash` `.zsh` `.fish` `.bat` `.cmd` `.ps1` | Scripts | Contents only |  |

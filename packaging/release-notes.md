@@ -1,5 +1,13 @@
 A fast viewer for every kind of file, with a native interface on each system.
 
+## New in 1.1.0
+
+- **Spreadsheets are shown as spreadsheets.** XLSX, XLS, XLSB, ODS, CSV and TSV files open as a
+  grid with sheet tabs, and you can pick cells and copy them.
+- **Documents are set out instead of shown as their source.** Markdown, web pages, Word (DOCX),
+  OpenDocument text and EPUB books have headings, lists, tables and bold and italic. Ctrl+U
+  (⌥⌘U on a Mac) shows the source.
+
 ## New in 1.0.2
 
 - **You are told about updates even if Periscope stays open.** It used to look only when it

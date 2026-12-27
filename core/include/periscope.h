@@ -31,6 +31,26 @@ int32_t ps_kind(const char *path);
 /* What to show for kind 4 or 5. Blocks. Free with ps_string_free. */
 char *ps_text(const char *path);
 
+/* A spreadsheet as a grid. NULL if the file is not one that can be read.
+ * Blocks while opening. */
+typedef struct PsTable PsTable;
+PsTable *ps_table_open(const char *path);
+void ps_table_free(PsTable *table);
+size_t ps_table_sheets(const PsTable *table);
+/* Empty where sheets have no names. Free with ps_string_free. */
+char *ps_table_name(const PsTable *table, size_t sheet);
+size_t ps_table_rows(const PsTable *table, size_t sheet);
+size_t ps_table_columns(const PsTable *table, size_t sheet);
+int32_t ps_table_cut(const PsTable *table, size_t sheet);
+/* In characters. */
+uint32_t ps_table_width(const PsTable *table, size_t sheet, size_t column);
+/* Cells with tabs between; numbers and dates led by the byte 1. Free with
+ * ps_string_free. */
+char *ps_table_row(const PsTable *table, size_t sheet, size_t row);
+/* A document set out, as RTF, or NULL if the file is not one. Blocks. Free
+ * with ps_string_free. */
+char *ps_document_rtf(const char *path, int32_t dark);
+
 /* A 3D model or PDF held open. NULL if it is neither or is damaged. One thread
    at a time. */
 typedef struct PsScene PsScene;

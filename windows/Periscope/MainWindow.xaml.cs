@@ -207,6 +207,13 @@ public sealed partial class MainWindow : Window
         NextButton.Click += (_, _) => Go(index + 1);
         GridButton.Click += (_, _) => ToggleGrid();
         SlideshowButton.Click += (_, _) => ToggleSlideshow();
+        SourceButton.Click += (_, _) => ToggleSource();
+        // A document keeps to a readable width in a wide window.
+        PageView.SizeChanged += (_, e) =>
+        {
+            var side = Math.Max(24, (e.NewSize.Width - 760) / 2);
+            PageView.Padding = new Thickness(side, 24, side, 24);
+        };
         HelpButton.Click += (_, _) => ShowShortcuts();
         SortName.Click += (_, _) => SortBy(SortOrder.Name);
         SortDate.Click += (_, _) => SortBy(SortOrder.Date);
@@ -322,8 +329,13 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (SheetKey(e.Key))
+        {
+            e.Handled = true;
+            return;
+        }
         // Text scrolls and copies for itself.
-        if (!InGrid && TextView.Visibility == Visibility.Visible &&
+        if (Reading &&
             (e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown
                 or VirtualKey.Home or VirtualKey.End ||
              e.Key is VirtualKey.A or VirtualKey.C && Down(VirtualKey.Control)))
@@ -357,6 +369,7 @@ public sealed partial class MainWindow : Window
         {
             if (e.Key == VirtualKey.O && Down(VirtualKey.Shift)) ChooseFolder();
             else if (e.Key == VirtualKey.O) ChooseFile();
+            else if (e.Key == VirtualKey.U) ToggleSource();
             else if (e.Key == VirtualKey.E)
             {
                 if (InGrid && Tiles.SelectedIndex >= 0) index = Tiles.SelectedIndex;
@@ -742,6 +755,7 @@ public sealed partial class MainWindow : Window
             ("Rotate right and left", "R, Shift+R"),
             ("Full screen", "F"),
             ("Slideshow", "S"),
+            ("Source of a document or sheet", "Ctrl+U"),
             ("Turn pages", "Page Up, Page Down"),
             ("Details, row of thumbnails", "I, T"),
         }),
@@ -859,8 +873,10 @@ public sealed partial class MainWindow : Window
 
     private void ShowOnly(FrameworkElement element)
     {
-        foreach (var candidate in new FrameworkElement[] { Scroller, Player, TextView, Card })
+        foreach (var candidate in new FrameworkElement[] { Scroller, Player, TextView, PageView, Sheet, Card })
             candidate.Visibility = candidate == element ? Visibility.Visible : Visibility.Collapsed;
+        // Only the sheet on screen is held on to.
+        if (element != Sheet) Sheet.Show(null);
         SoundName.Visibility = Visibility.Collapsed;
         Busy.IsActive = false;
         Enable();
@@ -1186,13 +1202,94 @@ public sealed partial class MainWindow : Window
         _ => "\uE8A5",
     };
 
+    /// <summary>The file whose source is asked for in place of its set-out form.</summary>
+    private string? source;
+
     private async void ShowText(string file, int wanted)
     {
-        var text = await Task.Run(() => Native.Text(file));
-        if (wanted != generation || InGrid) return;
-        TextView.Text = text;
-        ShowOnly(TextView);
-        TextView.Focus(FocusState.Programmatic);
+        var plain = source == file;
+        var dark = Root.ActualTheme == ElementTheme.Dark;
+        var (table, rtf, text) = await Task.Run(() =>
+        {
+            var table = plain ? null : TableFile.Open(file);
+            var rtf = plain || table != null ? "" : Native.DocumentRtf(file, dark);
+            return (table, rtf, table == null && rtf.Length == 0 ? Native.Text(file) : "");
+        });
+        if (wanted != generation || InGrid)
+        {
+            table?.Dispose();
+            return;
+        }
+        if (table != null)
+        {
+            ShowOnly(Sheet);
+            Sheet.Show(table);
+            Sheet.Focus(FocusState.Programmatic);
+        }
+        else if (rtf.Length > 0)
+        {
+            // On screen first: fonts set in a hidden box are not drawn.
+            ShowOnly(PageView);
+            PageView.UpdateLayout();
+            PageView.IsReadOnly = false;
+            PageView.Document.SetText(Microsoft.UI.Text.TextSetOptions.FormatRtf, rtf);
+            PageView.IsReadOnly = true;
+            PageView.Document.Selection.SetRange(0, 0);
+            PageView.Focus(FocusState.Programmatic);
+        }
+        else
+        {
+            TextView.Text = text;
+            ShowOnly(TextView);
+            TextView.Focus(FocusState.Programmatic);
+        }
+    }
+
+    /// <summary>Turns between a document set out and what is written in its file.</summary>
+    private void ToggleSource()
+    {
+        if (InGrid || CurrentFile is not { } file || Native.KindOf(file) is not (Kind.Text or Kind.Other))
+            return;
+        source = source == file ? null : file;
+        ShowText(file, generation);
+    }
+
+    /// <summary>Text or a document with words picked out, which Ctrl+C is for.</summary>
+    private bool Reading => !InGrid &&
+        (TextView.Visibility == Visibility.Visible || PageView.Visibility == Visibility.Visible);
+
+    /// <summary>
+    /// Keys that move about a sheet. Left and right still turn to other files,
+    /// until a cell is picked.
+    /// </summary>
+    private bool SheetKey(VirtualKey key)
+    {
+        if (InGrid || Sheet.Visibility != Visibility.Visible) return false;
+        var shift = Down(VirtualKey.Shift);
+        var held = Sheet.HasPicked;
+        if (Down(VirtualKey.Control))
+        {
+            if (key == VirtualKey.A) Sheet.SelectAll();
+            else if (key == VirtualKey.C && held) Sheet.Copy();
+            else return false;
+            return true;
+        }
+        switch (key)
+        {
+            case VirtualKey.Escape when held: Sheet.Unpick(); break;
+            case VirtualKey.Up when held || shift: Sheet.Move(-1, 0, shift); break;
+            case VirtualKey.Down when held || shift: Sheet.Move(1, 0, shift); break;
+            case VirtualKey.Left when held: Sheet.Move(0, -1, shift); break;
+            case VirtualKey.Right when held: Sheet.Move(0, 1, shift); break;
+            case VirtualKey.Up: Sheet.ScrollRows(-3); break;
+            case VirtualKey.Down: Sheet.ScrollRows(3); break;
+            case VirtualKey.PageUp: Sheet.ScrollPage(-1); break;
+            case VirtualKey.PageDown: Sheet.ScrollPage(1); break;
+            case VirtualKey.Home: Sheet.ScrollToEnd(false); break;
+            case VirtualKey.End: Sheet.ScrollToEnd(true); break;
+            default: return false;
+        }
+        return true;
     }
 
     private bool IsModel => scene is { Pages: 0 };

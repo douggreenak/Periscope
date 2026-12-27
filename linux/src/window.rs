@@ -13,6 +13,8 @@ use crate::browser::Browser;
 use crate::canvas::{Canvas, Turn};
 use crate::export;
 use crate::files;
+use crate::grid;
+use crate::page;
 use crate::settings::{sort_from_name, sort_name, Settings};
 use crate::update;
 
@@ -59,6 +61,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("R, Shift+R", "Rotate right and left"),
             ("F", "Full screen"),
             ("S", "Slideshow"),
+            ("Ctrl+U", "Source of a document or sheet"),
             ("Page Up, Page Down", "Turn pages"),
             ("I", "Details"),
             ("T", "Row of thumbnails"),
@@ -105,6 +108,10 @@ pub struct Viewer {
     /// Which change of picture is done waiting.
     ready: Cell<u64>,
     text: gtk::TextView,
+    grid: grid::Grid,
+    set_out: page::Page,
+    /// The file whose source is asked for in place of its set-out form.
+    source: RefCell<Option<PathBuf>>,
     /// The page buttons of a PDF.
     pager: gtk::Box,
     page_label: gtk::Label,
@@ -218,6 +225,7 @@ impl Viewer {
             &section(&[
                 ("Row of Thumbnails", "win.thumbnails"),
                 ("Details", "win.details-shown"),
+                ("Source of Document", "win.source"),
             ]),
         );
         showing.append_section(
@@ -342,6 +350,10 @@ impl Viewer {
         ));
         let stack = gtk::Stack::new();
         stack.add_named(&scroller, Some("text"));
+        let grid = grid::Grid::new();
+        let page = page::Page::new();
+        stack.add_named(&grid.root, Some("table"));
+        stack.add_named(&page.root, Some("document"));
         stack.add_named(&status, Some("status"));
         stack.add_named(&canvas, Some("picture"));
         stack.add_named(&video, Some("video"));
@@ -463,6 +475,9 @@ impl Viewer {
             spinner,
             ready: Cell::new(0),
             text,
+            grid,
+            set_out: page,
+            source: RefCell::new(None),
             pager,
             page_label,
             scene: RefCell::default(),
@@ -993,6 +1008,15 @@ impl Viewer {
             || self.window.visible_dialog().is_some()
     }
 
+    fn reading_has_selection(&self, shown: Option<&str>) -> bool {
+        let view = if shown == Some("document") {
+            &self.set_out.view
+        } else {
+            &self.text
+        };
+        view.buffer().has_selection()
+    }
+
     pub(crate) fn loader(&self) -> Arc<Loader> {
         self.loader.clone()
     }
@@ -1444,25 +1468,84 @@ impl Viewer {
 
     fn show_text(self: &Rc<Self>, path: PathBuf, generation: u64) {
         let viewer = self.clone();
+        let source = self.source.borrow().as_ref() == Some(&path);
         glib::spawn_future_local(async move {
-            let text = gio::spawn_blocking(move || periscope_core::text(&path)).await;
+            let read = gio::spawn_blocking(move || Reading::of(&path, source)).await;
             if viewer.generation.get() != generation || viewer.in_grid() {
                 return;
             }
-            viewer
-                .text
-                .buffer()
-                .set_text(&text.unwrap_or_default().replace('\0', ""));
-            let start = viewer.text.buffer().start_iter();
-            viewer.text.buffer().place_cursor(&start);
             viewer.done_waiting();
-            viewer.stack.set_visible_child_name("text");
-            // Back to the top left, whatever the last file was scrolled to.
-            for adjustment in [viewer.text.hadjustment(), viewer.text.vadjustment()] {
-                adjustment.into_iter().for_each(|a| a.set_value(0.0));
+            match read.unwrap_or_else(|_| Reading::Text(String::new())) {
+                Reading::Table(table) => {
+                    viewer.grid.show(Rc::new(table));
+                    viewer.stack.set_visible_child_name("table");
+                    viewer.grid.cells.grab_focus();
+                }
+                Reading::Document(document) => {
+                    viewer.set_out.show(&document);
+                    viewer.stack.set_visible_child_name("document");
+                    viewer.set_out.view.grab_focus();
+                }
+                Reading::Text(text) => viewer.set_text(&text),
             }
-            viewer.text.grab_focus();
+            // Only the one on screen is held on to.
+            let shown = viewer.stack.visible_child_name();
+            if shown.as_deref() != Some("table") {
+                viewer.grid.clear();
+            }
+            if shown.as_deref() != Some("document") {
+                viewer.set_out.clear();
+            }
         });
+    }
+
+    fn set_text(&self, text: &str) {
+        self.text.buffer().set_text(&text.replace('\0', ""));
+        let start = self.text.buffer().start_iter();
+        self.text.buffer().place_cursor(&start);
+        self.stack.set_visible_child_name("text");
+        // Back to the top left, whatever the last file was scrolled to.
+        for adjustment in [self.text.hadjustment(), self.text.vadjustment()] {
+            adjustment.into_iter().for_each(|a| a.set_value(0.0));
+        }
+        self.text.grab_focus();
+    }
+
+    /// Turns between a document set out and what is written in its file.
+    fn toggle_source(self: &Rc<Self>) {
+        let Some(path) = self.current() else {
+            return;
+        };
+        let asked = self.source.borrow().as_ref() == Some(&path);
+        self.source.replace((!asked).then_some(path));
+        self.show();
+    }
+
+    /// Keys that move about a sheet. Left and right still turn to other files,
+    /// until a cell is picked.
+    fn sheet_key(&self, key: gdk::Key, ctrl: bool, shift: bool) -> bool {
+        use gdk::Key;
+        let cells = &self.grid.cells;
+        match key {
+            Key::a if ctrl => self.grid.select_all(),
+            Key::c if ctrl && cells.has_picked() => cells.copy(),
+            _ if ctrl => return false,
+            Key::Escape if cells.has_picked() => cells.unpick(),
+            Key::Up | Key::Down if cells.has_picked() || shift => {
+                cells.move_by(if key == Key::Up { -1 } else { 1 }, 0, shift)
+            }
+            Key::Left | Key::Right if cells.has_picked() => {
+                cells.move_by(0, if key == Key::Left { -1 } else { 1 }, shift)
+            }
+            Key::Up => cells.scroll(-1.0, false),
+            Key::Down => cells.scroll(1.0, false),
+            Key::Page_Up => cells.scroll(-1.0, true),
+            Key::Page_Down => cells.scroll(1.0, true),
+            Key::Home => cells.scroll_to(false),
+            Key::End => cells.scroll_to(true),
+            _ => return false,
+        }
+        true
     }
 
     fn close_scene(&self) {
@@ -1942,6 +2025,7 @@ impl Viewer {
         self.add_action("grid", |v| v.toggle_grid());
         self.add_action("slideshow", |v| v.toggle_slideshow());
         self.add_action("rename", |v| v.rename());
+        self.add_action("source", |v| v.toggle_source());
         self.add_action("shortcuts", |v| v.show_shortcuts());
         self.add_action("seek-back", |v| v.seek(-5));
         self.add_action("seek", |v| v.seek(5));
@@ -2069,7 +2153,12 @@ impl Viewer {
             let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
             let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
             // The same in the grid as on a picture.
-            let reading = v.stack.visible_child_name().as_deref() == Some("text");
+            let shown = v.stack.visible_child_name();
+            let shown = shown.as_deref();
+            let reading = matches!(shown, Some("text" | "document"));
+            if shown == Some("table") && !v.in_grid() && !alt && v.sheet_key(key, ctrl, shift) {
+                return glib::Propagation::Stop;
+            }
             let action = match key {
                 Key::Up if alt => "up",
                 Key::Down if alt => "open-item",
@@ -2081,7 +2170,7 @@ impl Viewer {
                 Key::N if ctrl => "new-folder",
                 Key::C if ctrl => "copy-path",
                 Key::a if ctrl && reading => return glib::Propagation::Proceed,
-                Key::c if ctrl && reading && v.text.buffer().has_selection() => {
+                Key::c if ctrl && reading && v.reading_has_selection(shown) => {
                     return glib::Propagation::Proceed
                 }
                 Key::c if ctrl => "copy",
@@ -2097,6 +2186,7 @@ impl Viewer {
                 Key::F3 => "find-next",
                 Key::i if ctrl => "details",
                 Key::r if ctrl => "reload",
+                Key::u if ctrl => "source",
                 Key::F5 => "reload",
                 Key::comma if ctrl => "preferences",
                 Key::o if ctrl => "open",
@@ -2390,4 +2480,26 @@ pub fn texture(picture: &Arc<Image>, frame: usize) -> gdk::Texture {
         picture.width as usize * 4,
     )
     .upcast()
+}
+
+/// What a file with no picture and nothing to play is shown as.
+enum Reading {
+    Table(periscope_core::Table),
+    Document(periscope_core::Document),
+    Text(String),
+}
+
+impl Reading {
+    /// Blocks.
+    fn of(path: &Path, source: bool) -> Reading {
+        if !source {
+            if let Some(table) = periscope_core::table(path) {
+                return Reading::Table(table);
+            }
+            if let Some(document) = periscope_core::document(path) {
+                return Reading::Document(document);
+            }
+        }
+        Reading::Text(periscope_core::text(path))
+    }
 }
